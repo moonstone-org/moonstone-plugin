@@ -69,6 +69,11 @@ test("replies route like the relay's rules", () => {
   assert.equal(replyMessage(end("agent:juno:ios-native-1"))?.kind, "reply");
   assert.equal(replyMessage(end("agent:juno:ios-native-1"))?.body, "done");
   assert.equal(replyMessage(end("agent:juno:ios-native-1"))?.agentId, "juno");
+  assert.equal(replyMessage(end("agent:juno:moonstone-app-6050934a"))?.kind, "reply");
+  // A channel named like the marker is still a channel.
+  assert.equal(replyMessage(end("agent:juno:moonstone-app-bridge:direct:1"))?.kind, "refresh");
+  // Another kind of session Moonstone might make one day is no chat.
+  assert.equal(replyMessage(end("agent:juno:moonstone-call-1"))?.kind, "refresh");
   assert.equal(replyMessage(end("agent:juno:dashboard:ce93"))?.kind, "reply");
   assert.equal(replyMessage(end("agent:main:telegram:direct:1:thread:1:7"))?.kind, "refresh");
   assert.equal(replyMessage(end("agent:main:telegram:direct:1:thread:1:7"))?.body, undefined);
@@ -246,6 +251,7 @@ test("a reply in a chat the device muted goes out silent; what waits on the pers
   assert.equal(forDevice({ ...reply, sessionKey: "agent:juno:ios-native-3" }, muted, 1_000).kind, "reply");
   // A guest's reply is muted with the chat it was tagged into.
   assert.equal(forDevice({ ...reply, sessionKey: "agent:atlas:ios-native-1-guest-of-juno" }, muted, 1_000).kind, "refresh");
+  assert.equal(forDevice({ ...reply, sessionKey: "agent:atlas:moonstone-app-4-guest-of-juno" }, { "agent:juno:moonstone-app-4": 0 }, 1_000).kind, "refresh");
   assert.equal(forDevice(reply, undefined), reply);
   for (const kind of ["approval", "question"] as const) assert.equal(forDevice({ ...reply, kind }, muted, 1_000).kind, kind);
   // A test alert always shows, so Send Test can pass.

@@ -7,13 +7,18 @@ import logging
 import sys
 import threading
 
+try:
+    from hermes_cli.plugin_session import session_client
+except ImportError:
+    session_client = None  # The standalone dashboard's Hermes predates this hook context.
+
 from .delivery import MAX_REGISTRATION, Delivery, Devices
 from .activity import Activities
 from .cron import CronDelivery, adapter as cron_adapter
 from . import guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.10.3"
+VERSION = "0.12.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -40,6 +45,10 @@ def reply_kind(session, platform=""):
     if (session == "main" or session.endswith(":heartbeat")
             or session.startswith(("cron:", "subagent:", "cron_"))):
         return None
+    # Canonical GUI chats declare their creator. See README.md, "What could break between Hermes releases".
+    client = session_client() if session_client is not None else None
+    if client and client.get("name") == "moonstone":
+        return "reply"
     return "refresh"
 
 
@@ -57,6 +66,33 @@ def clarify_wait():
         return seconds if type(seconds) in (int, float) and 0 < seconds < 8 * 3600 else None
     return None
 
+
+# How long a question asked in a gateway's own chat (platform `local`, the Webapp's) holds its
+# human-input alert for the card the gateway opens for it (`on_session_prompt`), whose alert lists
+# the choices and names the question by the id its card answers to. Hermes's own hook gives the
+# question's text alone, and flushes the reply so far for up to 3 seconds before it shows the card
+# (README.md, "What could break between Hermes releases").
+CARD_WAIT = 5.0
+# A choice may run to 8,000 characters in Hermes, and the whole alert has 2,047 bytes.
+MAX_OPTION = 160
+
+
+def card_question(params):
+    """A question card's text and choices from `on_session_prompt`'s params: one card's own
+    (`clarify.request`), or a batch's (`clarify` server request), whose choices count only when it
+    asks one question. None when they name no question."""
+    asked = params.get("questions") if "questions" in params else [params]
+    if not isinstance(asked, list):
+        return None
+    questions = [q for q in asked if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()]
+    if not questions or len(questions) != len(asked):
+        return None
+    choices = questions[0].get("choices") if len(questions) == 1 else None
+    options = [c if len(c) <= MAX_OPTION else c[:MAX_OPTION - 1] + "…"
+               for c in choices if isinstance(c, str) and c.strip()] if isinstance(choices, list) else []
+    return "\n".join(q["question"] for q in questions), options
+
+
 class Notifications:
     version = VERSION
     max_registration = MAX_REGISTRATION
@@ -69,12 +105,20 @@ class Notifications:
         if devices is not None:
             self.activities.sync()
         self.replies = {}
+        # Each gateway chat's question waiting on the person, from the human-input hook until it
+        # ends: its request id, the alert held for `CARD_WAIT`, its timer, whether an alert went, and
+        # how many cards it showed.
+        self.asking = {}
         self.lock = threading.Lock()
         self.profile = ctx.profile_name or "default"
         self.active = True
 
     def close(self):
         self.active = False
+        with self.lock:
+            for asked in self.asking.values():
+                asked["timer"].cancel()
+            self.asking.clear()
         if hasattr(self, "cron"):
             self.cron.close()
         self.activities.close()
@@ -99,7 +143,62 @@ class Notifications:
             pass  # Activity storage failures must not affect a tool call.
 
     def resolved(self, request_id="", session_id="", **_):
+        with self.lock:
+            asked = self.asking.get(session_id)
+            if asked is not None and asked["request"] == request_id:
+                # Ended within `CARD_WAIT` (a gateway with nobody to show it to gives up at once):
+                # nothing waits on the person, so its held alert never goes.
+                del self.asking[session_id]
+                asked["timer"].cancel()
         self.activities.human(f"agent:{self.profile}:{session_id}", request_id, resolved=True)
+
+    def ask(self, session, request_id, alert):
+        """Holds a question's alert for `CARD_WAIT`: the gateway's card (`prompted`) sends a fuller
+        one in its place, and a question that ended by then sends none."""
+        timer = threading.Timer(CARD_WAIT, self.unprompted, args=(session, request_id))
+        timer.daemon = True
+        with self.lock:
+            earlier = self.asking.get(session)
+            if earlier is not None:
+                earlier["timer"].cancel()
+            self.asking[session] = {"request": request_id, "alert": alert, "timer": timer, "sent": False, "cards": 0}
+        timer.start()
+
+    def unprompted(self, session, request_id):
+        """No card came for the question: its alert goes as the human-input hook gave it."""
+        with self.lock:
+            asked = self.asking.get(session)
+            if asked is None or asked["request"] != request_id or asked["sent"]:
+                return
+            asked["sent"] = True
+        self.route("question", session, **asked["alert"])
+
+    def prompted(self, session_id="", kind="", prompt_id="", params=None, **_):
+        """`on_session_prompt`: a gateway Webapp opened a card for a person, here one for the question
+        its chat holds (`ask`). Its alert lists the choices and carries the id the card answers to, so
+        the app takes it away once that question ends. Each card of a question asked one at a time
+        alerts; the first stays quiet when the held alert went before it came."""
+        if (kind != "clarify" or not isinstance(session_id, str) or not session_id
+                or not isinstance(prompt_id, str) or not prompt_id or not isinstance(params, dict)):
+            return
+        question = card_question(params)
+        if question is None:
+            return
+        text, options = question
+        with self.lock:
+            asked = self.asking.get(session_id)
+            if asked is None:
+                return  # Not a question held here: a channel's alerted from its hook already.
+            asked["timer"].cancel()
+            late = asked["sent"] and not asked["cards"]
+            asked["sent"] = True
+            asked["cards"] += 1
+        if late:
+            return
+        fields = {"title": "A question for you", "body": text, "questionId": prompt_id}
+        if options:
+            fields["options"] = options
+        self.route("question", session_id, **fields)
 
     def capture(self, session_id="", turn_id=None, assistant_response="", platform="", **_):
         if (isinstance(assistant_response, str) and isinstance(session_id, str)
@@ -139,8 +238,11 @@ class Notifications:
             self.route("approval", session_id, title="Approval needed", body=prompt,
                        approvalId="hermes:" + request_id, **source)
         elif kind == "clarify":
-            self.route("question", session_id, title="A question for you", body=prompt,
-                       questionId="hermes:" + request_id, **source)
+            alert = {"title": "A question for you", "body": prompt, "questionId": "hermes:" + request_id, **source}
+            if platform == "local" and isinstance(session_id, str) and session_id:
+                self.ask(session_id, request_id, alert)
+            else:
+                self.route("question", session_id, **alert)
         # Hermes supplies the exact turn-bound routing key even when tool observability uses
         # a newer compression segment. Keep normal sealed routing unchanged.
         activity_session = session_key if isinstance(session_key, str) and session_key else session_id
@@ -259,6 +361,8 @@ def register(ctx):
     ctx.register_hook("on_session_end", notifications.ended)
     ctx.register_hook("on_human_input_request", notifications.human)
     ctx.register_hook("on_human_input_resolved", notifications.resolved)
+    # A gateway Webapp's own cards (v0.23.5 on). An older Hermes warns about the name and never calls it.
+    ctx.register_hook("on_session_prompt", notifications.prompted)
     ctx.register_platform_handler("api_server", notifications.wire)
     ctx.on_unload(notifications.close)
 

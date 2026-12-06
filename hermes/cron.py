@@ -23,6 +23,16 @@ def _deliver_text(value):
     return str(value).strip() or None
 
 
+def _created_by_moonstone():
+    """Whether the running local chat's creator named itself Moonstone (`session.create` `client`,
+    Hermes 0.23.5+). See README.md, "What could break between Hermes releases"."""
+    try:
+        from hermes_cli.plugin_session import session_client
+        return (session_client() or {}).get('name') == 'moonstone'
+    except Exception:  # An older Hermes, or no session context.
+        return False
+
+
 def _rerouted(delivery, origin_chat, is_moonstone):
     """*delivery* with each leg that names a Moonstone chat through Hermes's own `local:<chat>` lane
     sent to `moonstone:<chat>` instead, or None when nothing changes. That lane needs a gateway receipt,
@@ -233,8 +243,11 @@ class CronDelivery:
         # A Moonstone chat's turn the gateway runs itself (a prompt forwarded to the owner while it
         # holds work for the chat) names it as a Hermes local chat and sets no source, so Hermes
         # would store `origin` as `local:<chat>`, the lane above that never delivers.
+        # The gateway Webapp stores every chat its own clients start as `local`, so a Moonstone chat
+        # there is known by the client label it was created with, and Hermes sends its `origin` to
+        # the Inbox rather than the chat.
         platform, chat = get_session_env('HERMES_SESSION_PLATFORM'), get_session_env('HERMES_SESSION_CHAT_ID')
-        if platform == 'local' and chat and self._is_moonstone(chat):
+        if platform == 'local' and chat and (_created_by_moonstone() or self._is_moonstone(chat)):
             return chat
         # A dashboard prompt names no delivery lane: no platform, no chat id, the chat's stored id as
         # its session key, and the dashboard tab that sent it (an editor's ACP turn names none). That's

@@ -27,11 +27,16 @@ def plaintext(alert, include_text=True):
     if not include_text:
         value.pop("body", None)
         value.pop("title", None)
+        value.pop("options", None)
 
     def pack():
         return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     raw = pack()
+    if len(raw) > 2047 and "options" in value:
+        # The question whole before its choices: the card in the app lists them all.
+        value.pop("options")
+        raw = pack()
     if len(raw) > 2047 and "body" in value:
         body = value.pop("body")
         value["body"] = ""

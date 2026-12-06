@@ -79,6 +79,17 @@ test("routes each family and command using the host session and cancellation sig
   assert.deepEqual(JSON.parse(result.content[0].text), { value: "device result" });
 });
 
+test("a call waits as long as a command approval only on a node a stopped turn cancels", async () => {
+  const h = harness(); h.nodes = [device("phone-1"), device("mac-1", "Mac", { clientId: "openclaw-macos" })];
+  await h.tool("moonstone_mac_reminders").execute("call-1", {});
+  await h.tool("moonstone_iphone_reminders").execute("call-2", {});
+  h.nodes = [device("old-mac", "Mac")];
+  await h.tool("moonstone_mac_reminders").execute("call-3", {});
+  assert.deepEqual(h.invocations.map(({ nodeId, timeoutMs }) => ({ nodeId, timeoutMs })), [
+    { nodeId: "mac-1", timeoutMs: 30 * 60_000 }, { nodeId: "phone-1", timeoutMs: 30_000 }, { nodeId: "old-mac", timeoutMs: 30_000 },
+  ]);
+});
+
 test("Mac tools reach both native Mac clients and older iOS-tagged Mac clients", async () => {
   for (const clientId of ["openclaw-ios", "openclaw-macos"]) {
     const h = harness();

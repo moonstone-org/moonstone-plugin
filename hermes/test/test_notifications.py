@@ -76,6 +76,15 @@ def full_registration(device):
                 followed=[key(i) for i in range(MAX_FOLLOWED)])
 
 
+def next_alert(submit, count):
+    """The alert submitted after the first `count`, once a question's hold (`CARD_WAIT`) lets it go."""
+    for _ in range(300):
+        if submit.call_count > count:
+            return submit.call_args.args[0]
+        time.sleep(0.01)
+    raise AssertionError("no alert was submitted")
+
+
 class MutedChatTests(unittest.TestCase):
     def test_a_muted_chats_reply_goes_out_silent_and_what_waits_still_alerts(self):
         _, device = recipient()
@@ -148,6 +157,20 @@ class SealTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             seal(dict(alert, sessionKey="x" * 2500), device)
 
+    def test_a_question_keeps_its_words_before_its_choices(self):
+        private, device = recipient()
+        question = dict(v=2, kind="question", sessionKey="agent:default:local-chat", agentId="default",
+                        body="Tea or coffee?", questionId="q1", options=["Tea (Recommended)", "Coffee"])
+        opened = open_record(seal(question, device), private, unbase(device["auth"]))
+        self.assertEqual((opened["body"], opened["options"]), ("Tea or coffee?", ["Tea (Recommended)", "Coffee"]))
+        long = dict(question, body="Which one? " * 120, options=["x" * 159] * 4)
+        opened = open_record(seal(long, device), private, unbase(device["auth"]))
+        self.assertNotIn("options", opened)
+        self.assertEqual(opened["body"], long["body"])
+        device["text"] = False
+        opened = open_record(seal(question, device), private, unbase(device["auth"]))
+        self.assertFalse({"body", "options"} & opened.keys())
+
     def test_shared_vector(self):
         sample = json.loads((ROOT.parent / "test-vectors/hermes.json").read_text())
         private = ec.derive_private_key(int.from_bytes(unbase(sample["privateKey"]), "big"), ec.SECP256R1())
@@ -158,19 +181,111 @@ class SealTests(unittest.TestCase):
 
 
 class RoutingTests(unittest.TestCase):
+    def test_gateway_reply_uses_the_client_that_created_the_session(self):
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True) as client:
+            ctx = SimpleNamespace(profile_name="writer", current_cron_execution=lambda: None)
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+            for name in ("moonstone", "hermes-desktop"):
+                client.return_value = {"name": name}
+                observer.capture(session_id="local-chat", turn_id=name, assistant_response="The reply", platform="gui")
+                observer.ended(session_id="local-chat", turn_id=name, completed=True, platform="gui")
+                alert = submit.call_args.args[0]
+                self.assertEqual(alert["sessionKey"], "agent:writer:local-chat")
+                if name == "moonstone":
+                    self.assertEqual((alert["kind"], alert["body"]), ("reply", "The reply"))
+                else:
+                    self.assertEqual(alert["kind"], "refresh")
+                    self.assertNotIn("body", alert)
+
     def test_human_requests_use_the_hook_platform(self):
         with patch.object(plugin, "Delivery") as delivery:
             observer = plugin.Notifications(SimpleNamespace(profile_name="research"), None)
             submit = delivery.return_value.submit
             for kind in ("approval", "clarify"):
                 for platform in ("telegram", "slack", "whatsapp_cloud", "weixin", "yuanbao"):
-                    observer.human(kind=kind, request_id="r1", session_id="opaque", platform=platform)
-                    alert = submit.call_args.args[0]
+                    count = submit.call_count
+                    observer.human(kind=kind, request_id=f"r-{platform}", session_id="opaque", platform=platform)
+                    alert = next_alert(submit, count)
                     self.assertEqual(alert["askedIn"], platform)
                     self.assertEqual(alert["sessionKey"], "agent:research:opaque")
                 for platform in (None, "moonstone", "cron", "cli", "wecom_callback", "linear", ["telegram"]):
-                    observer.human(kind=kind, request_id="r1", session_id="opaque", platform=platform)
-                    self.assertNotIn("askedIn", submit.call_args.args[0])
+                    count = submit.call_count
+                    observer.human(kind=kind, request_id=f"r-{platform}", session_id="opaque", platform=platform)
+                    self.assertNotIn("askedIn", next_alert(submit, count))
+
+    def test_a_webapp_card_alerts_in_place_of_the_hook(self):
+        card = {"kind": "clarify", "prompt_id": "c1", "execution_generation": 1, "question": "Tea or coffee?",
+                "choices": ["Tea (Recommended)", "Coffee", "  "], "multi_select": False, "timeout_s": 90}
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "CARD_WAIT", 0.05):
+            observer = plugin.Notifications(SimpleNamespace(profile_name="research"), None)
+            submit = delivery.return_value.submit
+            # A card opened for no question held here (a channel's, alerted from its own hook) adds nothing.
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c0", params=card)
+            submit.assert_not_called()
+            observer.human(kind="clarify", request_id="h1", session_id="local-chat", prompt="Tea or coffee?", platform="local")
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c1", params=card)
+            time.sleep(0.15)
+            self.assertEqual(submit.call_count, 1, "the hook's own alert never follows the card's")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["questionId"], alert["body"], alert["options"]),
+                             ("question", "c1", "Tea or coffee?", ["Tea (Recommended)", "Coffee"]))
+            self.assertEqual(alert["sessionKey"], "agent:research:local-chat")
+            # Asked one card at a time, the next question alerts too, and only questions do.
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c2",
+                              params=dict(card, prompt_id="c2", question="Milk?", choices=None))
+            self.assertEqual((submit.call_args.args[0]["questionId"], submit.call_args.args[0]["body"]), ("c2", "Milk?"))
+            self.assertNotIn("options", submit.call_args.args[0])
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c3", params={"question": " "})
+            observer.resolved(kind="clarify", request_id="h1", session_id="local-chat")
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c4", params=card)
+            self.assertEqual(submit.call_count, 2)
+
+    def test_a_card_after_the_held_alert_never_repeats_it(self):
+        # Hermes flushes the reply so far, up to 3 seconds, before it shows the card.
+        card = {"kind": "clarify", "prompt_id": "c1", "question": "Which?", "choices": ["A", "B"]}
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "CARD_WAIT", 0.05):
+            observer = plugin.Notifications(SimpleNamespace(profile_name="default"), None)
+            submit = delivery.return_value.submit
+            observer.human(kind="clarify", request_id="h1", session_id="local-chat", prompt="Which?", platform="local")
+            self.assertEqual(next_alert(submit, 0)["questionId"], "hermes:h1")
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c1", params=card)
+            self.assertEqual(submit.call_count, 1)
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="c2", params=dict(card, prompt_id="c2"))
+            self.assertEqual(submit.call_args.args[0]["questionId"], "c2", "the call's next card still alerts")
+
+    def test_a_batch_lists_choices_only_for_one_question(self):
+        with patch.object(plugin, "Delivery") as delivery:
+            observer = plugin.Notifications(SimpleNamespace(profile_name="default"), None)
+            submit = delivery.return_value.submit
+            observer.human(kind="clarify", request_id="h1", session_id="local-chat", prompt="Which?", platform="local")
+            one = {"session_id": "local-chat", "questions": [{"qid": "q0", "question": "Which?", "choices": ["A", "B" * 400]}]}
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="srq-1", params=one)
+            self.assertEqual(submit.call_args.args[0]["options"], ["A", "B" * 159 + "…"])
+            observer.resolved(kind="clarify", request_id="h1", session_id="local-chat")
+            observer.human(kind="clarify", request_id="h2", session_id="local-chat", prompt="Which?\nWhen?", platform="local")
+            two = {"session_id": "local-chat", "questions": [{"qid": "q0", "question": "Which?", "choices": ["A"]},
+                                                              {"qid": "q1", "question": "When?"}]}
+            observer.prompted(session_id="local-chat", kind="clarify", prompt_id="srq-2", params=two)
+            self.assertEqual(submit.call_args.args[0]["body"], "Which?\nWhen?")
+            self.assertNotIn("options", submit.call_args.args[0])
+
+    def test_a_question_that_ends_at_once_never_alerts(self):
+        # A Webapp asking a batch with nobody to show it to gives up on it in the same second.
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "CARD_WAIT", 0.3):
+            observer = plugin.Notifications(SimpleNamespace(profile_name="default"), None)
+            submit = delivery.return_value.submit
+            observer.human(kind="clarify", request_id="h1", session_id="local-chat", prompt="Which?", platform="local")
+            observer.resolved(kind="clarify", request_id="h1", session_id="local-chat", outcome="timed_out")
+            # With no card, the hook's alert goes once the wait is over.
+            observer.human(kind="clarify", request_id="h2", session_id="local-other", prompt="Which?", platform="local")
+            alert = next_alert(submit, 0)
+            time.sleep(0.5)
+            self.assertEqual(submit.call_count, 1)
+            self.assertEqual((alert["sessionKey"], alert["questionId"]), ("agent:default:local-other", "hermes:h2"))
+            # The standalone dashboard (`moonstone`) shows no cards, so its questions alert at once.
+            observer.human(kind="clarify", request_id="h3", session_id="dash-chat", prompt="Which?", platform="moonstone")
+            self.assertEqual(submit.call_args.args[0]["questionId"], "hermes:h3")
 
     def test_turns_and_human_input(self):
         with patch.object(plugin, "Delivery") as delivery:

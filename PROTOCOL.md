@@ -50,6 +50,7 @@ The plaintext is UTF-8 JSON:
   "agentId": "<agent>",
   "approvalId": "for an approval",
   "questionId": "for a question",
+  "options": ["for a question, its choices in the card's order"],
   "jobId": "for a failed job",
   "truncated": "true when body was shortened",
   "test": "for a test alert, the nonce the device asked with",
@@ -57,7 +58,7 @@ The plaintext is UTF-8 JSON:
 }
 ```
 
-The device reads only these fields, and takes the device id from the push it opened with, so a message can't name another gateway. On a gateway using this route it trusts nothing outside the seal: a push that doesn't open shows a bare placeholder and carries no actions. An approval whose text is missing or shortened offers no Allow. For an exec approval the text is the command, for a plugin approval it's the title and description, each trimmed, on two lines, and for a change to the gateway's setup (`openclaw.approval.requested`) it's the request's description as sent: Allow compares it byte for byte with what's pending.
+The device reads only these fields, and takes the device id from the push it opened with, so a message can't name another gateway. A question's `options` are listed under its `body`, numbered as its card numbers them; `text: false` leaves them out with the rest of the text, and a question too long for both keeps its words and drops its choices. On a gateway using this route it trusts nothing outside the seal: a push that doesn't open shows a bare placeholder and carries no actions. An approval whose text is missing or shortened offers no Allow. For an exec approval the text is the command, for a plugin approval it's the title and description, each trimmed, on two lines, and for a change to the gateway's setup (`openclaw.approval.requested`) it's the request's description as sent: Allow compares it byte for byte with what's pending.
 
 A `refresh` only counts as a silent push, and anything else only as an alert. A device that opens a push writes a receipt beside it, a code only it can make, and from then on acts only on a push with a receipt. So a push that reaches the screen without going through the device's notification extension can show words of its own, but a tap on it does nothing and it offers nothing that works.
 
@@ -65,7 +66,7 @@ It is encrypted with Web Push's `aes128gcm` (RFC 8291 over RFC 8188): a fresh ep
 
 **Replay:** `seq` stops anyone who kept a sealed body, or who holds Apple's key, from showing it again. It's an integer that only ever goes up across everything a plugin sends: milliseconds since 1970, or the last number plus one if that's higher, kept on disk so a clock set back can't repeat a number. Hermes profiles share one sequence file and lock at the Hermes root because the same recipient can be registered in several profiles. A device remembers the highest `seq` it has opened and every number within ten minutes behind it, starting when it makes its key. It opens a number once, and treats one it has seen, one further behind than that, a message with no `seq`, or a key with no such record, as a push that doesn't open. Ten minutes leaves room for pushes arriving out of order; nothing compares `seq` with the device's clock, so a gateway's wrong clock costs nothing. A retry sends the same sealed body, and the same `seq`.
 
-**Padding:** every message's padded plaintext, the JSON plus the `0x02` delimiter plus zeros, is exactly **2048 bytes**. So every sealed body is 2150 bytes, 2867 in base64url, whatever it says. Shorten `body` until the JSON fits in 2047 bytes, cutting on a character boundary, ending with `…`, and setting `truncated`.
+**Padding:** every message's padded plaintext, the JSON plus the `0x02` delimiter plus zeros, is exactly **2048 bytes**. So every sealed body is 2150 bytes, 2867 in base64url, whatever it says. Drop `options` first, then shorten `body` until the JSON fits in 2047 bytes, cutting on a character boundary, ending with `…`, and setting `truncated`.
 
 ## Forwarding
 
@@ -135,7 +136,7 @@ Resolve via `plugin.approval.resolve`. An `allow-always` decision also asks the 
 
 A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 
-- On OpenClaw, a reply in an app topic (`rest` starts `ios-native-` or `dashboard:`) is an alert. On Hermes, the stored session source must be `moonstone` (the hooks expose it as `platform`); legacy `ios-native-` ids also alert. Hermes's `dashboard:` prefix alone no longer means a Moonstone chat.
+- On OpenClaw, a reply in an app topic (`rest` starts `moonstone-app-`, `ios-native-` or `dashboard:`) is an alert. `moonstone-app-` marks the chats the app starts; chats from before it and main chats keep `ios-native-`. On Hermes, the stored session source must be `moonstone` (the hooks expose it as `platform`); legacy `ios-native-` ids also alert. Hermes's `dashboard:` prefix alone no longer means a Moonstone chat.
 - A reply in `main`, or where `rest` ends `:heartbeat` or starts `cron:` or `subagent:`, sends nothing.
 - On OpenClaw, an automation's post (a message committed with `openclawAutomation`) counts as a reply in the chat it was posted to, by these same rules, once per message. A job that runs inside the chat alerts with its run's end instead: from OpenClaw 2026.11.10 the copy of its result that follows sends nothing, unless the run ended without a reply.
 - A reply anywhere else is a `refresh`, so a device following that session can read it in the background.
@@ -147,7 +148,7 @@ A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 
 Plugin version 0.4.6 advertises `mutes: 1` in status. The registration optionally adds `muted`, the chats this device muted: each chat's session key to when its mute ends, in milliseconds since 1970, or `0` for until the person unmutes it. At most 256 chats; omitting it, null or an empty object mutes none. A device sends it only to a plugin that advertises `mutes`, so an older plugin never sees a registration it might refuse.
 
-A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` starts `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
+A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` starts `moonstone-app-`, `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
 
 ## Requests from other channels
 

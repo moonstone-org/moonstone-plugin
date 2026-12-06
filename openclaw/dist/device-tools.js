@@ -9,6 +9,14 @@
 
 
 const families           = ["iPhone", "iPad", "Mac"];
+// A call can wait on the user: the device asks before sharing, then the system's own permission
+// prompt follows on first use, and the device's alert lasts as long as the call. On a Mac node that
+// matches how long OpenClaw holds a command approval (30 minutes): a stopped turn reaches it as
+// `node.invoke.cancel`, which takes its alert down. OpenClaw sends that cancel only to `openclaw-macos`
+// and `node-host` nodes, so an iPhone, an iPad or an older Mac build tagged `openclaw-ios` would keep a
+// stopped turn's alert up, and a late tap would still add the reminder: they keep OpenClaw's 30 s for
+// node plugin tools (README, "What could break between OpenClaw releases").
+const callTimeoutMs = (node      ) => node.clientId === "openclaw-macos" ? 30 * 60_000 : 30_000;
 const day = "A day (2026-11-06) or a local date and time (2026-11-06T10:00), in the user's time zone.";
 const reach = (family        ) => family === "Mac"
   ? "Reaches the user's Mac whenever the Moonstone app is running there, automations included. The user may be asked to allow each request, and nobody may be at the Mac to answer."
@@ -130,7 +138,7 @@ export function registerDeviceTools(api                                         
       const node = target(nodes          , family, tool.command, nodeId);
       ctx.assertInvocationCurrent?.();
       // One selected node and one attempt. Refusal or timeout must never try another device.
-      const result = await api.runtime.nodes.invoke({ nodeId: node.nodeId, command: tool.command, params, timeoutMs: 30_000, sessionKey: ctx.sessionKey, idempotencyKey: toolCallId, signal });
+      const result = await api.runtime.nodes.invoke({ nodeId: node.nodeId, command: tool.command, params, timeoutMs: callTimeoutMs(node), sessionKey: ctx.sessionKey, idempotencyKey: toolCallId, signal });
       signal?.throwIfAborted();
       const payload = result && typeof result === "object" && "payload" in result ? result.payload : result;
       return { content: [{ type: "text", text: JSON.stringify(payload) ?? "null" }], details: payload };

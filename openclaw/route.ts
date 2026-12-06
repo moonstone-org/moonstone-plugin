@@ -23,8 +23,10 @@ export type Message = {
 /** The turn's source is read on the gateway and dropped before sealing. */
 export type RoutedMessage = Message & { askedIn?: string };
 
-/** Topics of the app's own: ones it creates, and ones an agent opens from them. */
-const APP_TOPIC = /^(?:ios-native-|dashboard:)/u;
+/** Topics of the app's own: ones it creates, and ones an agent opens from them. A new chat's key
+ * says `moonstone-app-` and has no further `:`, unlike a channel whose name starts that way; chats from
+ * before it, and main chats, say `ios-native-`. */
+const APP_TOPIC = /^(?:moonstone-app-[^:]*$|ios-native-|dashboard:)/u;
 /** Sessions nobody follows as a conversation: an agent's main session, heartbeats, jobs, helpers. */
 const NEVER_FOLLOWED = /^main$|:heartbeat$|^cron:|^subagent:/u;
 
@@ -174,10 +176,10 @@ export function failedJobMessage(event: { action?: string; status?: string; jobI
            title: event.job?.name ? `${event.job.name} failed` : "Scheduled task failed", body: event.error };
 }
 
-/** The chat a guest's session speaks in (`agent:atlas:ios-native-1-guest-of-juno` in
- * `agent:juno:ios-native-1`): a guest's reply is muted with its chat. */
+/** The chat a guest's session speaks in (`agent:atlas:moonstone-app-1-guest-of-juno` in
+ * `agent:juno:moonstone-app-1`): a guest's reply is muted with its chat. */
 export function hostKey(sessionKey: string): string | undefined {
-  const match = sessionKey.match(/^agent:[^:]+:((?:ios-native-|dashboard:).*)-guest-of-([^:]+)$/u);
+  const match = sessionKey.match(/^agent:[^:]+:((?:moonstone-app-[^:]*|ios-native-.*|dashboard:.*))-guest-of-([^:]+)$/u);
   return match ? `agent:${match[2]}:${match[1]}` : undefined;
 }
 

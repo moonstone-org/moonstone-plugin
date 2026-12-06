@@ -230,6 +230,15 @@ def probe():
             changed = _dispatch_pre_tool_call_hooks('cronjob_manage', args, session_id=chat)[1] or args
             assert changed.get('deliver') == expected, (chat, changed)
             assert changed['failure_deliver'] == (expected or 'origin'), (chat, changed)
+        # The gateway Webapp stores a chat Moonstone created as `local`, like the terminal's: the
+        # chat's client label names it, and Hermes would send its `origin` to the Inbox.
+        set_session_vars(platform='local', chat_id='terminal-session', session_id='terminal-session',
+                         session_key='agent:main:local:terminal-session', source='', cron_session='')
+        for label, expected in ((True, 'moonstone:terminal-session'), (False, None)):
+            with patch.object(plugin.cron, '_created_by_moonstone', return_value=label):
+                args = dict(action='create', prompt='Safe result', schedule='every 1h', deliver='origin')
+                changed = _dispatch_pre_tool_call_hooks('cronjob_manage', args, session_id='terminal-session')[1] or args
+            assert changed.get('deliver') == (expected or 'origin'), (label, changed)
         # A store it can't read refuses the create rather than saving a route that never delivers.
         set_session_vars(platform='local', chat_id=sid, session_id=sid, session_key='agent:main:local:' + sid,
                          source='', cron_session='')
