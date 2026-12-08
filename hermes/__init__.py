@@ -15,10 +15,10 @@ except ImportError:
 from .delivery import MAX_REGISTRATION, Delivery, Devices
 from .activity import Activities
 from .cron import CronDelivery, adapter as cron_adapter
-from . import guide
+from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -351,6 +351,7 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", notifications.cron.before_tool)
     ctx.register_hook("pre_tool_call", notifications.tool_started)
     guide.register(ctx, VERSION)
+    feedback.register(ctx)
     ctx.register_platform("moonstone", "Moonstone", adapter_factory=lambda config: cron_adapter(notifications.cron, config),
                           check_fn=lambda: True, cron_deliver_env_var="MOONSTONE_HOME_CHANNEL",
                           standalone_sender_fn=notifications.cron.send,

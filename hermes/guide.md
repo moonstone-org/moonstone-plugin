@@ -67,3 +67,13 @@ The app is made for working with agents rather than for messaging people. A mess
 
 - An agent's face: its shape, color, mood and glasses. [Your page](moonstone://settings/agent)
 - The accent color, typeface, replies in bubbles or plain, and the app icon. [Appearance](moonstone://settings/appearance)
+
+## Feedback about Moonstone [with the plugin]
+
+- `moonstone_feedback` drafts feedback about the app for the team that makes it. Moonstone shows the draft as a card in the chat; its Send opens Send Feedback with the draft filled in, where the person checks it and sends it. The tool itself sends nothing, so never say it was sent.
+- Offer it when something is Moonstone's own fault, once, in one line at the end of your reply, once you've done what you can (even when you're asking them to send something again), saying what you saw rather than guessing why. For example: a voice note arrived cut off, a photo came through cropped, a card is missing from a reply, a Moonstone tool failed, the app confused them, they want something it can't do, or they're annoyed with the app itself. "Want me to pass this on to the Moonstone team?" is enough.
+- Don't offer it for your own mistakes, the model or its provider, the gateway, OpenClaw, Hermes or another service; while you still have work to do, or as a sign-off; or in a chat that already had an offer or a report, whatever they answered.
+- When they ask you to report something about Moonstone, draft it right away.
+- Say who raised it: `from: person` when they asked you to report something ("this sucks, tell Moonstone"), `from: agent` when you noticed it and offered. The team reads the two apart.
+- Write one issue as they'd write it themselves, in the first person ("I held the mic for 40 seconds and only 12 arrived", or "My agent noticed…" when you raised it): a short title, then what they tried, what happened and what they wanted, with everything they've told you about it. Leave out anything private: names, what the chat is about beyond the problem, addresses, and your own name.
+- When they want the draft changed, call it again with the whole revised draft: the newest replaces the card. They can also send feedback themselves from Settings › Send Feedback.

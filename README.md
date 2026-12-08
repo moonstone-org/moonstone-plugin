@@ -23,7 +23,7 @@ flowchart LR
 
 **Apple and our server still know when to wake your device.** They see that a notification is on its way, and whether it's an alert or a quiet background refresh. Never what it says.
 
-**The plugin runs inside your gateway.** It sees your alerts. On OpenClaw it also routes device tools to the app, which checks sharing and per-agent permissions. The plugin also answers the app's Credentials page: which settings use each stored secret, the 1Password plugin's rules, and the names of what your gateway's 1Password service account can read, which it lists with 1Password's own `op` (so 1Password sees that request). It never reads a value ([`openclaw/credentials.ts`](openclaw/credentials.ts)). On OpenClaw it also makes the drags you do in your agent's browser from the app (a slider or puzzle CAPTCHA, a press-and-hold check), which OpenClaw's own input can't yet: only for the gateway's owner, only while someone holds that browser's control, and only into a tab OpenClaw itself lists, over that browser's debugging port on the gateway's own machine ([`openclaw/browser-pointer.ts`](openclaw/browser-pointer.ts)). On both it gives agents `moonstone_guide`, which returns [`guide.md`](guide.md): what people can do with their agent in Moonstone, read from the plugin itself, with no request anywhere. It has no dependencies of its own, so you can read it.
+**The plugin runs inside your gateway.** It sees your alerts. On OpenClaw it also routes device tools to the app, which checks sharing and per-agent permissions. The plugin also answers the app's Credentials page: which settings use each stored secret, the 1Password plugin's rules, and the names of what your gateway's 1Password service account can read, which it lists with 1Password's own `op` (so 1Password sees that request). It never reads a value ([`openclaw/credentials.ts`](openclaw/credentials.ts)). On OpenClaw it also makes the drags you do in your agent's browser from the app (a slider or puzzle CAPTCHA, a press-and-hold check), which OpenClaw's own input can't yet: only for the gateway's owner, only while someone holds that browser's control, and only into a tab OpenClaw itself lists, over that browser's debugging port on the gateway's own machine ([`openclaw/browser-pointer.ts`](openclaw/browser-pointer.ts)). On both it gives agents `moonstone_guide`, which returns [`guide.md`](guide.md): what people can do with their agent in Moonstone, read from the plugin itself, with no request anywhere, and `moonstone_feedback`, which sends us feedback you approve word for word ([below](#feedback-about-moonstone)). It has no dependencies of its own, so you can read it.
 
 **It's for a gateway with one owner.** Every device registered with the plugin can receive alerts for any agent on the gateway.
 
@@ -39,16 +39,22 @@ Four steps, each in a file you can read.
 
 **3. It decides, then seals.** The same rules our relay uses pick an alert, a silent refresh or nothing ([`openclaw/route.ts`](openclaw/route.ts), and `reply_kind` in [`hermes/__init__.py`](hermes/__init__.py)). It numbers each message so it can't be shown twice, pads it to 2048 bytes, and encrypts it to your device's key with Web Push's standard `aes128gcm` (RFC 8291), using only Node's or Python's own crypto ([`openclaw/seal.ts`](openclaw/seal.ts), [`hermes/seal.py`](hermes/seal.py)).
 
-**4. It posts the sealed message to our forwarder**, with one word beside it: alert or silent. That's the only request either plugin sends to our server. The forwarder hands it to Apple, and your device's notification extension opens it with the private key, checks its number and shows it.
+**4. It posts the sealed message to our forwarder**, with one word beside it: alert or silent. That's the only request either plugin sends to our server, apart from feedback you approve ([below](#feedback-about-moonstone)). The forwarder hands it to Apple, and your device's notification extension opens it with the private key, checks its number and shows it.
 
 The exact message format, what the forwarder does with it and how it answers are in [`PROTOCOL.md`](PROTOCOL.md). Both plugins and the app are tested against the same sealed messages in [`test-vectors/`](test-vectors/).
+
+## Feedback about Moonstone
+
+When the app gets in your way, your agent can offer to tell us, with `moonstone_feedback` ([`openclaw/feedback.ts`](openclaw/feedback.ts), [`hermes/feedback.py`](hermes/feedback.py)). It drafts the report in your words, and Moonstone shows the draft as a card in the chat, drawn from the call's own arguments.
+
+The plugin sends nothing. The card's Send opens the app's own Send Feedback with the draft filled in, where you see everything a report carries (diagnostics, recent activity, any screenshot you add), change what you like and send it as you would your own feedback. It notes that your agent drafted it and whether you asked for it or the agent offered. Cancel folds the card away. An agent reaching you outside Moonstone, in a channel, gives you a `moonstone://feedback` link that opens Send Feedback with the draft instead.
 
 ## Install
 
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:linuz90/moonstone-plugin#v0.10.1 --force --accept-capabilities
+openclaw plugins install git:linuz90/moonstone-plugin#v0.11.0 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 

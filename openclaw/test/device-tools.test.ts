@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { registerDeviceTools } from "../device-tools.ts";
+import { feedbackCue, registerDeviceTools } from "../device-tools.ts";
 
 const sessionKey = "agent:juno:ios-native-chat";
 const commands = ["moonstone.health.query", "moonstone.location.current", "moonstone.calendar.events", "moonstone.calendar.add", "moonstone.reminders.list", "moonstone.reminders.add", "moonstone.contacts.search", "moonstone.topics.list", "moonstone.chats.update", "moonstone.places.show"];
@@ -49,7 +49,7 @@ test("the fixed catalog survives no devices, connection, disconnection and shari
   assert.deepEqual(snapshot(), offline);
   assert.equal(h.lists, 0, "neither registration nor the tool factory reads inventory");
   const manifest = JSON.parse(readFileSync(new URL("../../openclaw.plugin.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.contracts.tools, [...h.names, "moonstone_guide"]);
+  assert.deepEqual(manifest.contracts.tools, [...h.names, "moonstone_guide", "moonstone_feedback"]);
 });
 
 test("device capability status is explicit and read-only", () => {
@@ -132,10 +132,15 @@ test("a model cannot supply or replace the calling identity", async () => {
 test("permissions, timeouts and dispatch errors propagate without retry or another device", async () => {
   const h = harness();
   h.nodes = [device("phone-1"), device("phone-2")];
-  for (const message of ["UNAUTHORIZED: sharing is disabled", "node invoke timed out", "node command not allowed"]) {
+  // Moonstone's own failures end with a cue to offer feedback; the person's choices and the agent's requests don't.
+  for (const [message, cued] of [
+    ["UNAUTHORIZED: The user declined on their iPhone.", false], ["NODE_BACKGROUND_UNAVAILABLE: Ask the user to open Moonstone on their iPhone, then try again.", false],
+    ["INVALID_REQUEST: Unknown device command: moonstone.x.", false], ["node command not allowed", false],
+    ["UNAVAILABLE: The operation couldn't be completed.", true], ["TIMEOUT: node invoke timed out", true],
+  ] as const) {
     h.invoke = async () => { throw new Error(message); };
     const before = h.invocations.length;
-    await assert.rejects(h.tool().execute(`call-${before}`, { nodeId: "phone-1" }), { message });
+    await assert.rejects(h.tool().execute(`call-${before}`, { nodeId: "phone-1" }), { message: cued ? `${message}\n\n${feedbackCue}` : message });
     assert.equal(h.invocations.length, before + 1);
     assert.equal(h.invocations.at(-1).nodeId, "phone-1");
   }

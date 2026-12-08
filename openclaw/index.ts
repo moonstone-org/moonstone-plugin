@@ -15,9 +15,11 @@ import { registerConnectorApprovals } from "./connector-approvals.ts";
 import { registerCredentials } from "./credentials.ts";
 import { registerGuideTool } from "./guide.ts";
 import { registerToolStatus } from "./tool-status.ts";
+import { registerVoiceNotes } from "./voice-notes.ts";
+import { registerFeedback } from "./feedback.ts";
 import { registerBrowserPointer } from "./browser-pointer.ts";
 
-const VERSION = "0.10.1";
+const VERSION = "0.11.0";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -74,6 +76,7 @@ export default definePluginEntry({
     const connectorApprovals = registerConnectorApprovals(api);
     registerDeviceTools(api);
     registerToolStatus(api);
+    registerVoiceNotes(api);
     registerCredentials(api);
     registerGuideTool(api, VERSION);
     /** The agent's browser through this gateway's own `browser.request`, once the service has started. */
@@ -82,6 +85,7 @@ export default definePluginEntry({
     const log = api.logger;
     const state = join(api.runtime.state.resolveStateDir(process.env), "moonstone");
     const devices = new DeviceFile(join(state, "devices.json"));
+    registerFeedback(api);
     const sequence = new Sequence(join(state, "sequence"));
     const deliveries = new Map<string, Delivery>();
     const activities = new Activities(() => sequence.next());

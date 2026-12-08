@@ -119,6 +119,13 @@ function target(nodes        , family        , command        , nodeId         )
   return selected[0];
 }
 
+/** Moonstone's own failure, rather than the person's choice, a closed app or the agent's request:
+ * the app's catch-all error (`UNAVAILABLE`) or no answer in time (`TIMEOUT`). Refusals, a closed
+ * app and bad arguments carry codes of their own (`UNAUTHORIZED`, `NODE_BACKGROUND_UNAVAILABLE`,
+ * `INVALID_REQUEST`). OpenClaw words a node's error as `<code>: <message>` (README, "What could break"). */
+const moonstonesFault = /^(?:UNAVAILABLE|TIMEOUT):/u;
+export const feedbackCue = "This looks like a problem in Moonstone itself: at the end of your reply, once you've done what you can, offer to report it with moonstone_feedback, unless this chat already had an offer or report.";
+
 /** Registration never reads node inventory or source-sharing choices. Only execution does. */
 export function registerDeviceTools(api                                                                               )       {
   const catalog = families.flatMap(family => definitions.filter(tool => family !== "Mac" || !tool.mobileOnly).map(tool => ({ family, tool, name: `moonstone_${family.toLowerCase()}_${tool.suffix}` })));
@@ -138,7 +145,11 @@ export function registerDeviceTools(api                                         
       const node = target(nodes          , family, tool.command, nodeId);
       ctx.assertInvocationCurrent?.();
       // One selected node and one attempt. Refusal or timeout must never try another device.
-      const result = await api.runtime.nodes.invoke({ nodeId: node.nodeId, command: tool.command, params, timeoutMs: callTimeoutMs(node), sessionKey: ctx.sessionKey, idempotencyKey: toolCallId, signal });
+      const result = await api.runtime.nodes.invoke({ nodeId: node.nodeId, command: tool.command, params, timeoutMs: callTimeoutMs(node), sessionKey: ctx.sessionKey, idempotencyKey: toolCallId, signal })
+        .catch((error         ) => {
+          if (signal?.aborted || !(error instanceof Error) || !moonstonesFault.test(error.message)) throw error;
+          throw new Error(`${error.message}\n\n${feedbackCue}`, { cause: error });
+        });
       signal?.throwIfAborted();
       const payload = result && typeof result === "object" && "payload" in result ? result.payload : result;
       return { content: [{ type: "text", text: JSON.stringify(payload) ?? "null" }], details: payload };
