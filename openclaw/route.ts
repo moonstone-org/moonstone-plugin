@@ -206,21 +206,33 @@ const MARGIN_MS = 30_000;
  * use and shows it first. */
 const REQUEST_HOLD_MS = 60_000;
 
+/** OpenClaw's profile for every device paired with a setup code: the gateway's one shared Owner,
+ * which names nobody (`shouldUseGatewayOwnerProfile`). README.md, "What could break between
+ * OpenClaw releases". */
+export const SHARED_OWNER = "gateway-owner";
+
+/** A person the gateway itself knows: signed in through Tailscale, Access or a sign-in proxy. */
+const gatewayPerson = (id: string | undefined) => !!id && id !== SHARED_OWNER;
+
 /** Whether Moonstone was used more recently on another of this person's devices (by more than a beat),
  * a Mac being typed on or an iPhone open, in the last two minutes. False for a device registered
- * before the plugin knew its gateway id, and for a list that couldn't be read: both alert as before. */
-export function inUseElsewhere(device: { gatewayDevice?: string; person?: string }, presence: PresenceEntry[] | undefined, now = Date.now()): boolean {
+ * before the plugin knew its gateway id, and for a list that couldn't be read: both alert as before.
+ * A device that named its person's devices (`devices`) counts only those: on setup codes the gateway
+ * sees one Owner, so its `user` can't tell two people apart. */
+export function inUseElsewhere(device: { gatewayDevice?: string; person?: string; devices?: string[] }, presence: PresenceEntry[] | undefined, now = Date.now()): boolean {
   if (!presence || !device.gatewayDevice) return false;
   // A closed connection's entry lingers for minutes, marked `disconnect`.
   const live = presence.filter((entry) => entry && typeof entry === "object" && entry.reason !== "disconnect");
   const stamp = (entry: PresenceEntry) => typeof entry.connectionLastActivityAt === "number" ? entry.connectionLastActivityAt : undefined;
   // An app too old to stamp counts as used now while it shows a chat, here or elsewhere alike.
   const used = (entry: PresenceEntry) => stamp(entry) ?? ((entry.watchedSessions?.length ?? 0) > 0 ? Infinity : -Infinity);
+  const theirs = (entry: PresenceEntry) => (!device.devices || device.devices.includes(entry.deviceId!))
+    && !(device.person && entry.user?.id && entry.user.id !== device.person);
   // This device's own last use counts after its connection closed: an iPhone left a moment ago is
   // still the one used last, and an older Mac, seeing it gone, already stayed quiet.
   const here = Math.max(-Infinity, ...presence.filter((entry) => entry && typeof entry === "object" && entry.deviceId === device.gatewayDevice).map(used));
   const elsewhere = Math.max(-Infinity, ...live.filter((entry) => MOONSTONE_APPS.has(entry.clientId ?? "") && !!entry.deviceId && entry.deviceId !== device.gatewayDevice
-    && !(device.person && entry.user?.id && entry.user.id !== device.person)).map(used));
+    && theirs(entry)).map(used));
   return elsewhere > now - IN_USE_MS && elsewhere > here + MARGIN_MS;
 }
 
@@ -229,7 +241,13 @@ export function inUseElsewhere(device: { gatewayDevice?: string; person?: string
  * device used most recently keeps the alert, so of two devices in use, one alerts. Anything but a
  * reply goes as it is: an approval or a question waits instead (`requestHoldMs`), and a failed task
  * alerts as ever. */
-export function whileInUseElsewhere(message: Message, device: { gatewayDevice?: string; person?: string }, presence: PresenceEntry[] | undefined, now = Date.now()): Message {
+/** The device as "in use elsewhere" judges it: its person's own devices count only once the gateway is
+ * shared, so alone, a device of theirs on a build that doesn't sync its id still quiets the others. */
+export function quietingDevices<T extends { devices?: string[] }>(device: T, shared: boolean): T {
+  return shared ? device : { ...device, devices: undefined };
+}
+
+export function whileInUseElsewhere(message: Message, device: { gatewayDevice?: string; person?: string; devices?: string[] }, presence: PresenceEntry[] | undefined, now = Date.now()): Message {
   if (message.kind !== "reply" || message.test || !presence || !device.gatewayDevice) return message;
   return inUseElsewhere(device, presence, now)
     ? { v: 2, kind: "refresh", sessionKey: message.sessionKey, agentId: message.agentId }
@@ -260,4 +278,151 @@ export function forDevice(message: Message, muted: Record<string, number> | unde
   const until = muted[message.sessionKey] ?? (host ? muted[host] : undefined);
   if (until === undefined || (until !== 0 && until <= now)) return message;
   return { v: 2, kind: "refresh", sessionKey: message.sessionKey, agentId: message.agentId };
+}
+
+// People. On a gateway paired by setup codes everyone is the one Owner, so the app tells its people
+// apart by an id their iCloud keeps, which every chat it starts carries in its key
+// (PROTOCOL.md, People).
+
+const PERSON = /^[0-9a-f]{8}$/u;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+/** A chat of the app's own or one an agent opened, a guest's session in either included. */
+const CHAT = /^agent:[^:]+:(?:moonstone-app-[^:]*$|ios-native-|dashboard:)/u;
+/** A chat an agent opened, or the Control UI started: it names no person, but may name its parent. */
+const OPENED = /^agent:[^:]+:dashboard:/u;
+
+/** The chat a session shows in: a guest's host, else itself. */
+export const chatOf = (sessionKey: string) => hostKey(sessionKey) ?? sessionKey;
+
+export const isChat = (sessionKey: string | undefined): sessionKey is string => !!sessionKey && CHAT.test(sessionKey);
+
+/** Whether a session's parent (`spawnedBy`) decides whose it is: a chat an agent opened, or a session
+ * that's no chat at all, such as a helper asking for approval on its parent chat's behalf. A chat the
+ * app started names its person, or nobody, by its own key. */
+export const takesParent = (sessionKey: string) => OPENED.test(sessionKey) || !CHAT.test(sessionKey);
+
+/** The person whose chat this is: `ios-native-main-<id>` for their main chat, `moonstone-app-<id>-<uuid>`
+ * for any other they started. A chat from before people (`moonstone-app-<uuid>`, `ios-native-<uuid>`,
+ * `ios-native-main`) names nobody: a uuid's first group is eight hex digits too, so only a uuid after
+ * the id counts. */
+export function chatPerson(sessionKey: string): string | undefined {
+  const chat = chatOf(sessionKey);
+  const main = chat.match(/^agent:[^:]+:ios-native-main-(.*)$/u)?.[1];
+  if (main !== undefined) return PERSON.test(main) ? main : undefined;
+  const rest = chat.match(/^agent:[^:]+:moonstone-app-([^:]*)$/u)?.[1];
+  if (!rest) return undefined;
+  const id = rest.slice(0, 8);
+  return rest[8] === "-" && PERSON.test(id) && UUID.test(rest.slice(9)) ? id : undefined;
+}
+
+/** The automation a cron session runs for: its job's id. */
+export function cronJob(sessionKey: string | undefined): string | undefined {
+  return sessionKey?.match(/^agent:[^:]+:cron:([^:]+)(?::run:[^:]+)?$/u)?.[1];
+}
+
+/** Whether a device named a job among its chats (`agent:<id>:cron:<job>`). By the job's id alone: ids
+ * are the gateway's, unique across agents, and a job's agent can be read two ways (`agentId`,
+ * `effectiveAgentId`). */
+export const namesJob = (device: Audience, job: string) => !!device.chats?.some((key) => key.endsWith(`:cron:${job}`) && cronJob(key) === job);
+
+export type Audience = { person?: string; people?: string[]; chats?: string[]; shared?: boolean };
+
+/** Whether this device's app tells its person apart. One from before people, or one whose person the
+ * gateway itself knows (it decides who sees what there), gets everything, as before. */
+const sortsByPerson = (device: Audience): device is Audience & { people: string[] } => !!device.people && !gatewayPerson(device.person);
+
+/** Whether a device's person is in a chat: theirs by its key, or one they joined. `lineage` is the
+ * chat, then the chat each opened one came from, as far as they were looked up: a chat an agent
+ * opened is whoever's chat it was opened from. A chat naming someone is theirs even on a gateway that
+ * doesn't count as `shared`: someone else's id is proof they exist, on a Mac that registers nothing,
+ * say. One naming nobody is everyone's until the gateway is shared. */
+export function inChat(device: Audience, lineage: string[], shared = true): boolean {
+  if (!sortsByPerson(device)) return true;
+  for (const key of lineage) {
+    if (device.chats?.includes(key)) return true;
+    const person = chatPerson(key);
+    if (person) return device.people.includes(person);
+  }
+  return !shared;
+}
+
+/** The chat an automation posts to, when it's one of the app's: as the gateway routes the job's own
+ * events, its owner's session, else the session it targets, else the one it was made in, which an
+ * automation made in Moonstone always has (`sessionTarget: "current"`). `job` is as `cron.get` gives it. */
+export function jobChat(job: any): string | undefined {
+  if (!job || typeof job !== "object") return undefined;
+  const target = typeof job.sessionTarget === "string" && job.sessionTarget.startsWith("session:") ? job.sessionTarget.slice(8) : undefined;
+  const key = [job.owner?.sessionKey, target, job.sessionKey].find((value) => typeof value === "string" && value.trim());
+  return isChat(key?.trim()) ? chatOf(key!.trim()) : undefined;
+}
+
+/** Whether a device gets an automation's alert. One that posts to a chat alerts that chat's people
+ * (`lineage`, as `inChat` takes it), and whoever made or changed it in the app. One with no chat
+ * alerts whoever made or changed it in the app, or everyone when nobody did (`followed` false: an
+ * agent or the CLI made it), so no failure goes unseen. */
+export function inJob(device: Audience, job: string, followed: boolean, lineage?: string[], shared = true): boolean {
+  if (!sortsByPerson(device) || namesJob(device, job)) return true;
+  return lineage ? inChat(device, lineage, shared) : !shared || !followed;
+}
+
+/** Whose a message is: a chat's; a session's whose parents may lead to a chat (a helper's request); an
+ * automation's; or nobody's (everyone gets it, as before). */
+export type Belongs = { chat: string } | { session: string } | { job: string } | undefined;
+
+export function belongs(message: Message): Belongs {
+  if (message.test) return undefined;
+  if (message.kind === "task-failed") return message.jobId ? { job: message.jobId } : undefined;
+  if (message.kind !== "reply" && message.kind !== "approval" && message.kind !== "question") return undefined;
+  if (isChat(message.sessionKey)) return { chat: chatOf(message.sessionKey) };
+  if (message.kind === "reply" || !message.sessionKey?.startsWith("agent:")) return undefined;
+  const job = cronJob(message.sessionKey);
+  return job ? { job } : { session: message.sessionKey };
+}
+
+/** The part of a session's lineage that decides whose it is: from its first chat on. None when its
+ * parents lead to no chat (the agent's main session, a channel's, a helper of one): everyone's. */
+export function chatLineage(lineage: string[]): string[] | undefined {
+  const first = lineage.findIndex(isChat);
+  return first < 0 ? undefined : lineage.slice(first);
+}
+
+/** A message's audience, resolved: the lineage of its chat, or its automation with whether any device
+ * named it and the lineage of the chat it posts to. `unknown`: the job couldn't be read, so whether it
+ * has a chat isn't known. */
+export type Resolved = { chat: string[] } | { job: string; followed: boolean; chat?: string[]; unknown?: boolean } | undefined;
+
+/** Whether people share this gateway: a device says its app has seen someone else here (`shared`), or
+ * the devices name two people or more. Two registrations whose `people` overlap at all are one person
+ * (a device that knows an earlier id beside the current one, and one that knows only the earlier),
+ * so it counts groups of overlapping ids. Alone, a person gets every alert for chats naming nobody. */
+export function isShared(devices: Audience[]): boolean {
+  if (devices.some((device) => device.shared === true)) return true;
+  const groups: Set<string>[] = [];
+  for (const device of devices) {
+    if (!device.people?.length) continue;
+    const ids = new Set(device.people);
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (![...groups[i]].some((id) => ids.has(id))) continue;
+      for (const id of groups[i]) ids.add(id);
+      groups.splice(i, 1);
+    }
+    groups.push(ids);
+  }
+  return groups.length >= 2;
+}
+
+/** An audience judged against the devices as registered now: whether any of them named the job. */
+export function judgeAgainst(audience: Resolved, devices: Audience[]): Resolved {
+  if (!audience || !("job" in audience)) return audience;
+  return { ...audience, followed: devices.some((device) => !!device.people && namesJob(device, audience.job)) };
+}
+
+/** Whether a device gets a message, on a gateway `shared` or not. An automation that couldn't be read
+ * reaches everyone: a lost failure costs more than one too many. */
+export function reaches(device: Audience, audience: Resolved, shared: boolean): boolean {
+  if (!audience) return true;
+  // A job's audience carries the chat it posts to too: it's judged as a job.
+  if (!("job" in audience)) return inChat(device, audience.chat, shared);
+  if (audience.unknown) return true;
+  return inJob(device, audience.job, audience.followed, audience.chat, shared);
 }

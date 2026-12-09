@@ -6,7 +6,7 @@ import { createOperatorApprovalsGatewayClient, GatewayClient, resolveGatewayAuth
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { join } from "node:path";
 import { canRegister, DeviceFile, parseDevice, Sequence,             } from "./devices.js";
-import { approvalMessage, automationPostMessage, failedJobMessage, forDevice, hostKey, injectedMessage, inUseElsewhere, questionMessage, replyMessage, requestHoldMs, RunsInChat, shouldSendRequest, whileInUseElsewhere,                                                      } from "./route.js";
+import { approvalMessage, automationPostMessage, belongs, chatLineage, chatOf, failedJobMessage, forDevice, hostKey, injectedMessage, inUseElsewhere, isShared, quietingDevices, jobChat, judgeAgainst, questionMessage, reaches, replyMessage, requestHoldMs, RunsInChat, shouldSendRequest, takesParent, whileInUseElsewhere,                                                                                   } from "./route.js";
 import { fit, seal } from "./seal.js";
 import { Activities } from "./activity.js";
 import { HeldFailures, repairBrief, repairsFailures } from "./failures.js";
@@ -16,10 +16,12 @@ import { registerCredentials } from "./credentials.js";
 import { registerGuideTool } from "./guide.js";
 import { registerToolStatus } from "./tool-status.js";
 import { registerVoiceNotes } from "./voice-notes.js";
+import { registerSpeechVoices } from "./speech-voices.js";
 import { registerFeedback } from "./feedback.js";
+import { registerPermissions } from "./permissions.js";
 import { registerBrowserPointer } from "./browser-pointer.js";
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.1";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -77,6 +79,7 @@ export default definePluginEntry({
     registerDeviceTools(api);
     registerToolStatus(api);
     registerVoiceNotes(api);
+    registerSpeechVoices(api);
     registerCredentials(api);
     registerGuideTool(api, VERSION);
     /** The agent's browser through this gateway's own `browser.request`, once the service has started. */
@@ -86,6 +89,7 @@ export default definePluginEntry({
     const state = join(api.runtime.state.resolveStateDir(process.env), "moonstone");
     const devices = new DeviceFile(join(state, "devices.json"));
     registerFeedback(api);
+    registerPermissions(api);
     const sequence = new Sequence(join(state, "sequence"));
     const deliveries = new Map                  ();
     const activities = new Activities(() => sequence.next());
@@ -139,12 +143,73 @@ export default definePluginEntry({
 
     /** The gateway's presence list, once the service has started (`readPresence`). */
     let presence                                             = async () => undefined;
+    /** A session's row (`sessions.describe`), once the service has started. */
+    let describe                                       = async () => undefined;
+    /** The session each session came from (`spawnedBy`), or null for one that came from none: a
+     * session's parent never changes, so each is looked up once. */
+    const parents = new Map                       ();
+
+    async function parentOf(chat        )                              {
+      if (parents.has(chat)) return parents.get(chat) ?? undefined;
+      const described = await describe(chat).catch(() => undefined);
+      // Not read (no answer in time): asked again next time rather than taken for no parent.
+      if (described === undefined) return undefined;
+      const spawnedBy = described?.session?.spawnedBy;
+      const parent = typeof spawnedBy === "string" && spawnedBy.startsWith("agent:") ? chatOf(spawnedBy) : undefined;
+      parents.set(chat, parent ?? null);
+      if (parents.size > 500) parents.delete(parents.keys().next().value );
+      return parent;
+    }
+
+    /** The session, then the one each came from, for `inChat`: looked up only while the session so
+     * far can't name a person by its own key (`takesParent`). */
+    async function lineageOf(session        )                    {
+      const lineage = [session];
+      for (let key = session; takesParent(key) && lineage.length < 6;) {
+        const parent = await parentOf(key);
+        if (!parent || lineage.includes(parent)) break;
+        lineage.push(parent);
+        key = parent;
+      }
+      return lineage;
+    }
+
+    /** A job as `cron.get` gives it, once the service has started. */
+    let readJob                                  = async () => undefined;
+    /** The app chat each automation posts to, or null for one with none, until the job changes. */
+    const jobChats = new Map                       ();
+
+    /** Undefined when the job couldn't be read: unknown, not "no chat", and asked again next time. */
+    async function chatOfJob(jobId        )                                     {
+      if (jobChats.has(jobId)) return jobChats.get(jobId);
+      const job = await readJob(jobId).catch(() => undefined);
+      if (job === undefined) return undefined;
+      const chat = jobChat(job) ?? null;
+      jobChats.set(jobId, chat);
+      if (jobChats.size > 500) jobChats.delete(jobChats.keys().next().value );
+      return chat;
+    }
+
+    /** Who a message is for, looked up as far as it takes (PROTOCOL.md, People). */
+    async function resolve(owner         )                    {
+      if (!owner) return undefined;
+      if ("chat" in owner) return { chat: await lineageOf(owner.chat) };
+      if ("session" in owner) {
+        const chat = chatLineage(await lineageOf(owner.session));
+        return chat ? { chat } : undefined;
+      }
+      // Whether anyone named it is judged against the devices it goes to (`judgeAgainst`).
+      const postsTo = await chatOfJob(owner.job);
+      if (postsTo === undefined) return { job: owner.job, followed: false, unknown: true };
+      return { job: owner.job, followed: false, ...(postsTo ? { chat: await lineageOf(postsTo) } : {}) };
+    }
+
     /** A chat's read state with the presence list, read together, once the service has started. */
     let readState                                                                                                = async () => undefined;
 
     /** Replies quieted for a device while another was the one in use, by device and chat: the latest
      * of them, and the timer that looks again (PROTOCOL.md, In use elsewhere). */
-    const held = new Map                                                                                        ();
+    const held = new Map                                                                                                            ();
     let stopped = false;
 
     /** One hold per device and chat: a guest's reply is held with the chat it was tagged into. */
@@ -153,13 +218,13 @@ export default definePluginEntry({
     /** Holds a quieted reply until the other device's use would have lapsed: two minutes in use
      * after its last stamp, which follows its last input by up to a beat. The first deadline
      * stands, so replies that keep coming can't put it off. */
-    function hold(device        , message         ) {
+    function hold(device        , message         , audience          ) {
       const key = holdKey(device.id, message.sessionKey );
       const pending = held.get(key);
-      if (pending && !pending.checking) return void (pending.message = message);
+      if (pending && !pending.checking) return void Object.assign(pending, { message, audience });
       const timer = setTimeout(() => void recheck(key), RECHECK_MS);
       timer.unref?.();
-      held.set(key, { message, timer });
+      held.set(key, { message, audience, timer });
     }
 
     /** A newer alert for that chat reached the device: what was held is old news. */
@@ -183,10 +248,11 @@ export default definePluginEntry({
         if (held.get(key) !== pending || stopped) return;
         held.delete(key);
         if (state?.unread === false) return;
-        // The registration as it is now: removed, muted or given new keys while this waited.
-        const device = devices.list().find((d) => d.id === key.split("\n")[0]);
-        if (!device) return;
-        const out = whileInUseElsewhere(forDevice(pending.message, device.muted), device, state?.presence);
+        // The registration as it is now: removed, muted, given new keys or another person's chats while this waited.
+        const registered = devices.list();
+        const device = registered.find((d) => d.id === key.split("\n")[0]);
+        if (!device || !reaches(device, judgeAgainst(pending.audience, registered), isShared(registered))) return;
+        const out = whileInUseElsewhere(forDevice(pending.message, device.muted), quietingDevices(device, isShared(registered)), state?.presence);
         if (out.kind === "reply") await deliver(device, out);
       } catch (error) {
         log.warn(`moonstone: held reply failed: ${error}`);
@@ -225,7 +291,7 @@ export default definePluginEntry({
      * unanswered after a wait, so answering it there leaves no stale alert on them. An answer given
      * while an observer was offline goes unheard and the alert goes anyway; the app clears it on its
      * next connect, as it does any alert for a request no longer pending. */
-    function holdRequest(device        , message               , ms        , expiresAtMs                    , run        ) {
+    function holdRequest(device        , message               , ms        , expiresAtMs                    , run        , audience          ) {
       const request = requestId(message);
       const key = `${device.id}\n${request}`;
       if (alerted.has(key)) return;
@@ -233,9 +299,10 @@ export default definePluginEntry({
       const timer = setTimeout(() => {
         waiting.delete(key);
         if (run !== generation || settled.has(request) || lapsed(expiresAtMs)) return;
-        // The registration as it is now.
-        const current = devices.list().find((d) => d.id === device.id);
-        if (current && shouldSendRequest(message, current)) alertRequest(current, message, request);
+        // The registration as it is now, the person's chats included.
+        const registered = devices.list();
+        const current = registered.find((d) => d.id === device.id);
+        if (current && reaches(current, judgeAgainst(audience, registered), isShared(registered)) && shouldSendRequest(message, current)) alertRequest(current, message, request);
       }, ms);
       timer.unref?.();
       waiting.set(key, timer);
@@ -261,28 +328,40 @@ export default definePluginEntry({
     async function send(message                      , { judged = true, expiresAtMs, run = generation, toldIn }                                                                            = {}) {
       if (!message) return;
       try {
+        // The devices as they were when it came, and again once everything's been read.
+        const before = devices.list();
+        // Whose it is matters only once a device names its person, so only then is anything looked up (PROTOCOL.md, People).
+        const sorting = before.some((device) => device.people);
+        const resolved = sorting ? await resolve(belongs(message)) : undefined;
+        const told           = toldIn ? { chat: sorting ? await lineageOf(chatOf(toldIn)) : [chatOf(toldIn)] } : undefined;
         // A reply, an approval and a question wait when the person is using the app on another known device.
         const request = message.kind === "approval" || message.kind === "question" ? requestId(message) : undefined;
-        const waits = judged && (message.kind === "reply" || !!request) && !message.test && devices.list().some((device) => device.gatewayDevice);
+        const waits = judged && (message.kind === "reply" || !!request) && !message.test && before.some((device) => device.gatewayDevice);
         const present = waits ? await presence().catch(() => undefined) : undefined;
         // Stopped, answered or lapsed while presence was read: nothing goes out.
         if (run !== generation) return;
         if (request && (settled.has(request) || lapsed(expiresAtMs))) return;
         // Read after the wait: a device removed or changed meanwhile goes as it is now.
-        for (const device of devices.list()) {
-          if (toldIn && forDevice({ v: 2, kind: "reply", sessionKey: toldIn }, device.muted).kind === "reply") continue;
+        const registered = devices.list();
+        const shared = isShared(registered);
+        const audience = judgeAgainst(resolved, registered);
+        for (const device of registered) {
+          // Not this device's person's: its app doesn't list the chat, so not even a silent refresh.
+          if (!reaches(device, audience, shared)) continue;
+          // Told in that chat only if its reply reached this device: in the chat, and not muted there.
+          if (toldIn && reaches(device, told, shared) && forDevice({ v: 2, kind: "reply", sessionKey: toldIn }, device.muted).kind === "reply") continue;
           if (request) {
             if (!shouldSendRequest(message, device)) continue;
-            if (inUseElsewhere(device, present)) {
+            if (inUseElsewhere(quietingDevices(device, shared), present)) {
               const ms = requestHoldMs(expiresAtMs);
-              if (ms > 0) { holdRequest(device, message, ms, expiresAtMs, run); continue; }
+              if (ms > 0) { holdRequest(device, message, ms, expiresAtMs, run, audience); continue; }
             }
             alertRequest(device, message, request);
             continue;
           }
           const shaped = forDevice(message, device.muted);
-          const out = judged ? whileInUseElsewhere(shaped, device, present) : shaped.kind === "reply" ? { ...shaped, chosen: true } : shaped;
-          if (shaped.kind === "reply" && out.kind === "refresh" && shaped.sessionKey) hold(device, shaped);
+          const out = judged ? whileInUseElsewhere(shaped, quietingDevices(device, shared), present) : shaped.kind === "reply" ? { ...shaped, chosen: true } : shaped;
+          if (shaped.kind === "reply" && out.kind === "refresh" && shaped.sessionKey) hold(device, shaped, audience);
           else if (out.kind === "reply" && out.sessionKey) release(device.id, out.sessionKey);
           deliver(device, out).catch((error) => log.warn(`moonstone: send failed: ${error}`));
         }
@@ -312,6 +391,8 @@ export default definePluginEntry({
         channelRequests: 1,
         // Drags in the agent's browser (`moonstone.browser.pointer`, browser-pointer.ts).
         browserPointer: 1,
+        // Devices may name their person, so each alerts only for what that person is in (PROTOCOL.md, People).
+        people: 1,
         ...(connectorApprovals ? { connectorApprovals: 1 } : {}),
         listening,
         devices: devices.list().map(({ id, name, text }) => ({ id, name, text, delivery: deliveries.get(id) })),
@@ -348,6 +429,8 @@ export default definePluginEntry({
     const failures = new HeldFailures((message, toldIn) => send(message, { toldIn }));
     const holdsFailures = repairsFailures(api.runtime?.version);
     api.on("cron_changed", (event) => {
+      // Its chat may have moved: read again on its next alert.
+      if (event.action === "updated" || event.action === "removed") jobChats.delete(event.jobId);
       const message = failedJobMessage(event);
       if (message && holdsFailures && event.jobId) failures.failed(event.jobId, message);
       else send(message);
@@ -438,6 +521,8 @@ export default definePluginEntry({
         const scheme = ctx.config.gateway?.tls?.enabled ? "wss" : "ws";
         const url = `${scheme}://127.0.0.1:${ctx.config.gateway?.port ?? 18789}`;
         presence = () => readPresence(url, auth);
+        describe = (sessionKey) => askGateway(url, auth, (client) => client.request("sessions.describe", { key: sessionKey }));
+        readJob = (jobId) => askGateway(url, auth, (client) => client.request("cron.get", { id: jobId }), { scopes: ["operator.read", "operator.cron"] });
         pointer.open();
         // Reads only (who holds control, the open tabs), which the owner's own scope answers.
         browserGateway = {

@@ -1,8 +1,19 @@
 // The devices this gateway alerts: their public keys and where to send, in one file only the
 // gateway's user can read. Nothing here can open a sealed message.
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseActivities,                     } from "./activity.js";
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -34,6 +45,10 @@ import { parseActivities,                     } from "./activity.js";
 /** At most this many muted chats per device. */
 export const maxMuted = 256;
 const maxFollowed = 256;
+const maxPeople = 16;
+/** A person's chats can run long: everything they ever wrote in, plus their automations. */
+export const maxChats = 5000;
+const maxDevices = 64;
 
 /** A device's muted chats, checked: undefined when it sent none, false when it isn't a mute list. */
 export function parseMuted(value     )                                             {
@@ -47,12 +62,27 @@ export function parseMuted(value     )                                          
   return entries.length ? Object.fromEntries(entries)                           : undefined;
 }
 
-function parseFollowed(value         )                               {
+/** Session keys, checked: undefined when none were sent, false when it isn't such a list. */
+function parseKeys(value         , max        )                               {
   if (value == null) return undefined;
-  if (!Array.isArray(value) || value.length > maxFollowed) return false;
+  if (!Array.isArray(value) || value.length > max) return false;
   for (const key of value) {
     if (typeof key !== "string" || !key.startsWith("agent:") || Array.from(key).length > 512) return false;
   }
+  return value.length ? value : undefined;
+}
+
+const personId = /^[0-9a-f]{8}$/u;
+
+function parsePeople(value         )                               {
+  if (value == null) return undefined;
+  if (!Array.isArray(value) || value.length > maxPeople || !value.every((id) => typeof id === "string" && personId.test(id))) return false;
+  return value.length ? value : undefined;
+}
+
+function parseDeviceIds(value         )                               {
+  if (value == null) return undefined;
+  if (!Array.isArray(value) || value.length > maxDevices || !value.every((id) => shortText(id) !== undefined)) return false;
   return value.length ? value : undefined;
 }
 
@@ -75,8 +105,11 @@ export function parseDevice(input     )                {
   if (activities === false) return null;
   const muted = parseMuted(input.muted);
   if (muted === false) return null;
-  const followed = parseFollowed(input.followed);
+  const followed = parseKeys(input.followed, maxFollowed);
   if (followed === false || (otherChannels !== undefined && typeof otherChannels !== "boolean")) return null;
+  const people = parsePeople(input.people), chats = parseKeys(input.chats, maxChats), deviceIds = parseDeviceIds(input.devices);
+  if (people === false || chats === false || deviceIds === false) return null;
+  if (input.shared !== undefined && typeof input.shared !== "boolean") return null;
   if (typeof id !== "string" || !base64url.test(id) || typeof token !== "string" || !token) return null;
   if (typeof p256dh !== "string" || !base64url.test(p256dh) || Buffer.from(p256dh, "base64url").length !== 65) return null;
   if (typeof auth !== "string" || !base64url.test(auth) || Buffer.from(auth, "base64url").length !== 16) return null;
@@ -93,6 +126,8 @@ export function parseDevice(input     )                {
     ...(activities?.length ? { activities } : {}), ...(muted ? { muted } : {}),
     ...(otherChannels !== undefined ? { otherChannels } : {}), ...(followed ? { followed } : {}),
     ...(gatewayDevice ? { gatewayDevice } : {}), ...(person ? { person } : {}),
+    ...(people ? { people } : {}), ...(chats ? { chats } : {}), ...(deviceIds ? { devices: deviceIds } : {}),
+    ...(input.shared === true ? { shared: true } : {}),
   };
 }
 
@@ -105,10 +140,19 @@ export class DeviceFile {
     this.path = path;
   }
 
+  /** The last list read, by the file's change time and size: a person's chats run to thousands of
+   * keys, and every alert reads the list. */
+          cached                                       ;
+
   list()           {
     try {
-      const values = JSON.parse(readFileSync(this.path, "utf8"));
-      return Array.isArray(values) ? values.map(parseDevice).filter((device)                   => device !== null) : [];
+      const { mtimeMs, size, ino } = statSync(this.path);
+      const stamp = `${ino}:${mtimeMs}:${size}`;
+      if (this.cached?.stamp !== stamp) {
+        const values = JSON.parse(readFileSync(this.path, "utf8"));
+        this.cached = { stamp, devices: Array.isArray(values) ? values.map(parseDevice).filter((device)                   => device !== null) : [] };
+      }
+      return [...this.cached.devices];
     } catch {
       return [];
     }
@@ -121,6 +165,7 @@ export class DeviceFile {
     writeFileSync(temporary, JSON.stringify(devices, null, 2), { mode: 0o600 });
     chmodSync(temporary, 0o600);
     renameSync(temporary, this.path);
+    this.cached = undefined;
   }
 
   add(device        ) {

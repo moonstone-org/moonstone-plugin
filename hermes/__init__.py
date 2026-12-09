@@ -18,7 +18,7 @@ from .cron import CronDelivery, adapter as cron_adapter
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.13.0"
+VERSION = "0.14.1"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -77,6 +77,44 @@ CARD_WAIT = 5.0
 MAX_OPTION = 160
 
 
+def _routed_session_id(session_key):
+    """The stored session id a Hermes hook's `session_key` names, or None when it is a
+    messaging-channel routing key whose tail is a channel chat id rather than a session id.
+    Standalone turns pass a bare session id; gateway local and detached turns pass
+    `agent:<ns>:local:dm:<id>` (legacy `agent:<ns>:local:<id>`) and `agent:<ns>:detached:<id>`."""
+    if not isinstance(session_key, str) or not session_key:
+        return None
+    if not session_key.startswith("agent:"):
+        return session_key
+    parts = session_key.split(":", 3)
+    if len(parts) == 4 and parts[1] and parts[3]:
+        if parts[2] == "local":
+            if parts[3].startswith("dm:"):
+                return parts[3][3:] or None
+            return parts[3]
+        if parts[2] == "detached":
+            return parts[3]
+    return None
+
+
+def _current_routed_session_id():
+    """The logical conversation id bound to the current gateway turn via a canonical
+    `agent:<ns>:local:...` or `agent:<ns>:detached:...` routing key, or None outside one."""
+    for module, getter, args in (
+        ("gateway.session_context", "get_session_env", ("HERMES_SESSION_KEY",)),
+        ("approval.context", "get_current_session_key", ("",)),
+    ):
+        try:
+            value = getattr(importlib.import_module(module), getter)(*args)
+        except Exception:
+            continue
+        if isinstance(value, str) and value.startswith("agent:"):
+            routed = _routed_session_id(value)
+            if routed:
+                return routed
+    return None
+
+
 def card_question(params):
     """A question card's text and choices from `on_session_prompt`'s params: one card's own
     (`clarify.request`), or a batch's (`clarify` server request), whose choices count only when it
@@ -131,8 +169,19 @@ class Notifications:
                  "sessionKey": f"agent:{self.profile}:{session}", **fields}
         self.delivery.submit(alert)
 
-    def started(self, session_id="", turn_id=None, task_id="", **_):
-        self.activities.start(f"agent:{self.profile}:{session_id}", turn_id, task_id)
+    def _activity_keys(self, session_id="", session_key="", *, child=False):
+        is_child = child or (isinstance(session_id, str) and session_id.startswith("subagent:"))
+        routed = None if is_child else (_routed_session_id(session_key) if session_key else _current_routed_session_id())
+        return [f"agent:{self.profile}:{sid}" for sid in dict.fromkeys(
+            sid for sid in (routed, session_id if isinstance(session_id, str) and session_id else None) if sid
+        )]
+
+    def started(self, session_id="", turn_id=None, task_id="", parent_session_id="", **_):
+        # Delegated subagent turns inherit their parent's session contextvars; keep them on their
+        # own session id so a child turn never replaces or stops the parent chat's Live Activity.
+        keys = self._activity_keys(session_id, child=bool(parent_session_id))
+        if keys:
+            self.activities.start(keys[0], turn_id, task_id, alternates=keys[1:])
 
     def tool_started(self, session_id="", turn_id="", tool_name="", tool_call_id="", task_id="", **_):
         if not session_id or not turn_id:
@@ -144,12 +193,12 @@ class Notifications:
 
     def resolved(self, request_id="", session_id="", **_):
         with self.lock:
-            asked = self.asking.get(session_id)
-            if asked is not None and asked["request"] == request_id:
-                # Ended within `CARD_WAIT` (a gateway with nobody to show it to gives up at once):
-                # nothing waits on the person, so its held alert never goes.
-                del self.asking[session_id]
-                asked["timer"].cancel()
+            for key, asked in list(self.asking.items()):
+                if asked["request"] == request_id:
+                    # Ended within `CARD_WAIT` (a gateway with nobody to show it to gives up at once):
+                    # nothing waits on the person, so its held alert never goes.
+                    del self.asking[key]
+                    asked["timer"].cancel()
         self.activities.human(f"agent:{self.profile}:{session_id}", request_id, resolved=True)
 
     def ask(self, session, request_id, alert):
@@ -193,6 +242,14 @@ class Notifications:
             late = asked["sent"] and not asked["cards"]
             asked["sent"] = True
             asked["cards"] += 1
+            request_id = asked["request"]
+            cards = asked["cards"]
+        if cards > 1:
+            # Each card in a multi-question batch gets its own timeout in Hermes.
+            try:
+                self.activities.refresh_deadline(request_id, clarify_wait())
+            except (OSError, ValueError):
+                pass
         if late:
             return
         fields = {"title": "A question for you", "body": text, "questionId": prompt_id}
@@ -232,6 +289,8 @@ class Notifications:
         if not request_id or kind not in ("approval", "clarify"):
             return
         source = {"askedIn": platform} if isinstance(platform, str) and platform in MESSAGING_PLATFORMS else {}
+        routed = _routed_session_id(session_key)
+        owner = routed or (session_id if isinstance(session_id, str) and session_id else "")
         # The alert is queued ahead of the row's update, so the update can't take its place in a
         # full queue, and a row that can't be told doesn't stop it.
         if kind == "approval":
@@ -239,20 +298,25 @@ class Notifications:
                        approvalId="hermes:" + request_id, **source)
         elif kind == "clarify":
             alert = {"title": "A question for you", "body": prompt, "questionId": "hermes:" + request_id, **source}
-            if platform == "local" and isinstance(session_id, str) and session_id:
-                self.ask(session_id, request_id, alert)
+            if platform == "local" and owner:
+                # Hold under the logical conversation owner so `on_session_prompt` finds it after compression.
+                self.ask(owner, request_id, alert)
             else:
                 self.route("question", session_id, **alert)
-        # Hermes supplies the exact turn-bound routing key even when tool observability uses
-        # a newer compression segment. Keep normal sealed routing unchanged.
-        activity_session = session_key if isinstance(session_key, str) and session_key else session_id
-        try:
-            # A messaging channel asks a batch one card at a time, each with a wait of its own, so
-            # one deadline for the call would run out early there.
-            self.activities.human(f"agent:{self.profile}:{activity_session}", request_id,
-                                  wait=clarify_wait() if kind == "clarify" and not source else None)
-        except (OSError, ValueError):
-            pass  # Registration storage failures must not affect a turn.
+        # Hermes supplies the turn-bound routing key alongside `session_id`: bare on standalone
+        # turns, `agent:<ns>:local:dm:<id>` / `agent:<ns>:detached:<id>` on gateway local and
+        # detached turns, and a channel route elsewhere. Match whichever candidate holds the live
+        # run (surviving mid-turn compression and later turns on a compressed segment).
+        candidates = self._activity_keys(session_id, session_key)
+        if candidates:
+            try:
+                # A messaging channel asks a batch one card at a time, each with a wait of its own, so
+                # one deadline for the call would run out early there.
+                self.activities.human(candidates[0], request_id,
+                                      wait=clarify_wait() if kind == "clarify" and not source else None,
+                                      alternates=candidates[1:])
+            except (OSError, ValueError):
+                pass  # Registration storage failures must not affect a turn.
 
     def status(self):
         devices = self.devices.all()

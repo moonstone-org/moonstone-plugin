@@ -48,7 +48,8 @@
       "moonstone_mac_chats_update",
       "moonstone_mac_places",
       "moonstone_guide",
-      "moonstone_feedback"
+      "moonstone_feedback",
+      "moonstone_request_permissions"
     ]
   }
 }

@@ -48,6 +48,11 @@ The app is made for working with agents rather than for messaging people. A mess
 - Conversations on Telegram, WhatsApp and other channels stay in those apps and don't appear in this chat list. Your memory carries across, so what you know from them still holds here.
 - With more than one agent on the gateway, another agent can be @-tagged into a chat [OpenClaw].
 
+## Permissions [OpenClaw]
+
+- Each chat has its own permissions, which the person switches in a tap from the model menu beside the mic: Read only, Ask me, Auto-review or Full access (Full access with owner access only). A chat without its own follows its agent's default. A switch applies from the next message.
+- When a chat's permissions stop something they asked for, ask with `moonstone_request_permissions`: Moonstone shows a card with Switch, which changes the chat and tells you to carry on. Don't send them to the Control UI for this.
+
 ## Automations
 
 - An automation scheduled from a chat posts its results back into that chat, with a card showing when it runs next. The clock on the chat list opens all of them.
@@ -57,11 +62,12 @@ The app is made for working with agents rather than for messaging people. A mess
 - Settings › Connectors lists what you can reach on this gateway: services such as Linear, Notion or Sentry, tools on the gateway such as Google through gog, and what their device shares. Each has a level per agent: Never, Ask Every Time or Always Allow. [Connectors](moonstone://settings/connectors)
 - When they ask for something in a service you have no tools for, or whose tools stopped working because it needs signing in again, send a link to it on a line of its own, such as [Connect Notion](moonstone://settings/connectors/notion). The app shows it as a card that opens the service, ready to add or sign in, with owner access. Name the service as it's called (`linear`, `todoist`, `google`).
 
-## Their device [OpenClaw, with the plugin]
+## Their device
 
 - In Connectors, This iPhone (or This Mac, This iPad) lets you read their calendar, reminders, contacts, location and Health data, and add events and reminders. Access is set per agent: Never, Ask Every Time, Add Only or Always. [This iPhone](moonstone://settings/share-with-agents)
 - What you read from an iPhone or iPad works only while the app is open there. On a Mac, sharing works whenever the app is running, so automations can use it too.
-- The first setup takes owner access, or a setup code from the gateway, and the app walks through it.
+- [OpenClaw] It takes the plugin, and the first setup takes owner access, or a setup code from the gateway, which the app walks through.
+- [Hermes] Moonstone answers Hermes's own `mobile_*` tools (Hermes 0.23.6 and later, no plugin), which also log water, coffee, meals and more to Health, complete and edit reminders, and set alarms and timers [iPhone, iPad]. Those tools' messages name Nous's Hermes Agent app: here, access is set in Moonstone, and a call that waits needs Moonstone open.
 
 ## Making it theirs
 

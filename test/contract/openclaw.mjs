@@ -52,6 +52,8 @@ try {
   assert.ok(declares("terminalReply"), "terminalReply left the SDK's types");
   // An automation's post: the transcript listener the plugin hears it on, and the field that marks it.
   assert.ok(declares("onSessionTranscriptUpdate"), "onSessionTranscriptUpdate left the SDK's types");
+  // An account's voices (speech-voices.ts): the runtime's listing, which ElevenLabs implements.
+  assert.ok(declares(`listVoices: TtsRuntimeApi["listSpeechVoices"]`), "runtime.tts.listVoices left the SDK's types");
   assert.ok(readdirSync(types).some((file) => file.endsWith(".mjs") && readFileSync(join(types, file), "utf8").includes("openclawAutomation")), "automation posts no longer carry openclawAutomation");
   // A job run inside a chat (route.ts, `scheduledRunInChat`): its prompt row's source, beside the run id the copy of its result names.
   assert.ok(readdirSync(types).some((file) => file.endsWith(".mjs") && readFileSync(join(types, file), "utf8").includes("`cron_execution`")), "a job run inside a chat lost its prompt row's cron_execution source");

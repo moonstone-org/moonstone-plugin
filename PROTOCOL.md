@@ -31,7 +31,7 @@ The app gives the plugin one JSON object per device:
 
 Registering an `id` again replaces that device. A device can get every approval and question, so on OpenClaw registering or removing one takes `operator.approvals` and `operator.questions`, or `operator.admin`.
 
-A device can also send `muted` when status advertises `mutes: 1`, and `otherChannels` and `followed` when status advertises `channelRequests: 1`. See [Muted chats](#muted-chats) and [Requests from other channels](#requests-from-other-channels).
+A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
 
 The forwarder hands out the `id`, so a device refuses one it has already seen: it would otherwise overwrite another gateway's key.
 
@@ -141,7 +141,30 @@ A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 - On OpenClaw, an automation's post (a message committed with `openclawAutomation`) counts as a reply in the chat it was posted to, by these same rules, once per message. A job that runs inside the chat alerts with its run's end instead: from OpenClaw 2026.11.10 the copy of its result that follows sends nothing, unless the run ended without a reply.
 - A reply anywhere else is a `refresh`, so a device following that session can read it in the background.
 - A pending approval or question can alert from any session under [Requests from other channels](#requests-from-other-channels).
-- A failed scheduled task alerts, with `jobId`. From OpenClaw 2026.11.10, a job an agent made in a chat gets a turn there when it fails, asking its agent to look into it, and the agent's reply is the alert: the failed task waits for that turn (up to 90 s for it to start, 15 minutes for it to end) and goes only to the devices that reply doesn't alert, because the agent stayed silent, the turn never came, or the chat is muted there.
+- A failed scheduled task alerts, with `jobId`. From OpenClaw 2026.11.10, a job an agent made in a chat gets a turn there when it fails, asking its agent to look into it, and the agent's reply is the alert: the failed task waits for that turn (up to 90 s for it to start, 15 minutes for it to end) and goes only to the devices that reply doesn't alert, because the agent stayed silent, the turn never came, the chat isn't their person's, or the chat is muted there.
+- On OpenClaw, a device naming its person gets only what that person is in: [People](#people).
+
+## People
+
+On OpenClaw from plugin version 0.12.0. Every device paired with a setup code connects as the gateway's one shared Owner (profile `gateway-owner`), so the gateway can't tell two people apart. The app does: each person has an id their iCloud keeps, eight lowercase hex digits, and every chat the app starts carries it in its key, `agent:<agent>:moonstone-app-<id>-<uuid>`, as a person's main chat does, `agent:<agent>:ios-native-main-<id>`. A key with no id after the marker (`moonstone-app-<uuid>`, any other `ios-native-` chat, `ios-native-main`), a `dashboard:` chat and every other session name nobody. A guest's session counts as its host chat's.
+
+A device names its person with three fields, all or none, whenever its app knows the person, alone on the gateway or not:
+
+- `people`: the person's ids, current first, at most 16: earlier ones still name chats of theirs.
+- `chats`: up to 5000 keys the person is in beyond what their ids name: chats with no person they wrote in, answered a request in, added or kept, someone else's chats they added, and automations they made or changed in the app, as `agent:<agent>:cron:<job>`.
+- `devices`: the gateway's ids (`deviceId` in presence) of the person's devices on this gateway, this one included, at most 64.
+- `shared` (optional, with the three): `true` once its app has seen someone else on this gateway.
+
+**Alone, a person gets every alert for chats naming nobody.** The gateway counts as shared once any device sends `shared: true`, or the devices name two people or more. Two registrations whose `people` overlap at all are one person (a device that knows an earlier id beside its current one, and an older registration that knows only the earlier), so the plugin counts groups of overlapping ids; devices that name nobody don't count. Until then, a chat naming nobody, its lineage included, and an automation reach every device, as before. A chat naming someone never does: someone else's id in a key is proof they exist, on a Mac that registers nothing, say. Whether the gateway is shared, and whether anyone named a job, is judged against the devices as registered when the alert goes. For a device that names its person:
+
+- A reply, an automation's post, an approval or a question in a chat goes only to the devices whose person is in it: the chat names one of their `people`, or is in their `chats`. A chat an agent opened (`dashboard:`) is whoever's chat it was opened from: the plugin reads its `spawnedBy` (`sessions.describe`), once per session, up to five sessions back. A device not in the chat gets nothing for it, not even a `refresh`, since its app doesn't list it.
+- An approval or a question in a session that's no chat, a helper's (`subagent:`) say, goes by where that session came from, the same way: the first chat its `spawnedBy` chain reaches decides. A chain that reaches no chat (the agent's main session, a channel's, a helper of one) leaves the request everyone's.
+- An approval or a question in an automation's run (`cron:<job>`, `cron:<job>:run:<id>`) and a failed task go to the devices that named that job in `chats`, by its id whatever agent they named it under, and to the people of the chat the job posts to, when that's an app chat: as the gateway routes the job's own events, its `owner.sessionKey`, else the session in `sessionTarget: "session:<key>"`, else the `sessionKey` it was made in, which every automation made in Moonstone has (`sessionTarget: "current"`). The plugin reads the job with `cron.get`, once until the job changes. A job with no such chat goes to every device when no device named it, so an automation an agent or the CLI made still alerts someone. A job `cron.get` doesn't answer for goes to every device: whether it has a chat isn't known, and a lost failure costs more than one alert too many.
+- A reply or a request held for the device in use ([In use elsewhere](#in-use-elsewhere)) is checked again when it would go, against the device's registration and whether the gateway is shared then.
+- Only its `devices` count as its person's in [In use elsewhere](#in-use-elsewhere).
+- Everything else alerts as before: replies outside a chat, test alerts, Live Activities.
+
+A device that names no person, and one whose registering connection the gateway itself names (any profile but `gateway-owner`, through Tailscale, Access or a sign-in proxy), gets every chat as before: where the gateway knows people, it decides who sees what.
 
 
 ## Muted chats
@@ -170,7 +193,7 @@ From plugin version 0.4.7 on OpenClaw, a reply, an automation's post included, i
 The app reports activity to OpenClaw with `presence.activity` every 30 s. On iPhone and iPad it reports while on screen. On Mac it reports when running if someone typed, clicked or scrolled since the last report. The gateway stamps that connection's `connectionLastActivityAt` in its presence list. For each reply the plugin reads the list (`system-presence`, on a connection that lasts that one request) and quiets a device when another app entry (`openclaw-ios`, `openclaw-macos`) whose connection is open:
 
 - belongs to another device: its `deviceId` isn't the one this device registered from, which the plugin takes from the registering connection, never from the registration;
-- belongs to the same person, where the gateway tells people apart: its `user.id` is the profile or user this device registered as;
+- belongs to the same person: among the `devices` this device named, when it named them ([People](#people)), and, where the gateway tells people apart, its `user.id` is the profile or user this device registered as;
 - and was used more recently than this device: stamped in the last two minutes and more than 30 seconds after this device's own app was, or, for an app too old to stamp, showing a chat (`watchedSessions`).
 
 So of two devices in use the one used most recently alerts. A device's own last stamp counts even after its connection closed, so an iPhone left a moment ago isn't quieted for an older Mac. A message posted with `chat.inject`, which Moonstone on the Mac doesn't alert for, is never quieted this way.

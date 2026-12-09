@@ -49,7 +49,7 @@ test("the fixed catalog survives no devices, connection, disconnection and shari
   assert.deepEqual(snapshot(), offline);
   assert.equal(h.lists, 0, "neither registration nor the tool factory reads inventory");
   const manifest = JSON.parse(readFileSync(new URL("../../openclaw.plugin.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.contracts.tools, [...h.names, "moonstone_guide", "moonstone_feedback"]);
+  assert.deepEqual(manifest.contracts.tools, [...h.names, "moonstone_guide", "moonstone_feedback", "moonstone_request_permissions"]);
 });
 
 test("device capability status is explicit and read-only", () => {

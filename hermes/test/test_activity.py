@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -642,6 +643,433 @@ class HookTests(unittest.TestCase):
                 self.assertAlmostEqual(post.call_args.args[1]["needsYouUntil"], time.time() + 90, delta=3)
                 unload[0]()
                 service.delivery.worker.join(2)
+
+    def test_canonical_hermes_v1_session_keys_update_needs_you_and_resolve(self):
+        # Hermes v1.0.0 passes canonical `agent:<ns>:<platform>:<chat_type>:<chat_id>` keys on
+        # `on_human_input_request` while lifecycle hooks and follows use `agent:<profile>:<session_id>`.
+        cases = (
+            ("default", "local-abc", "local-abc", "agent:main:local:dm:local-abc", "clarify", "local", True),
+            ("writer", "local-xyz", "local-xyz", "agent:writer:local:dm:local-xyz", "clarify", "local", True),
+            ("writer", "local-xyz", "local-xyz", "agent:writer:local:dm:local-xyz", "approval", "local", False),
+            ("main", "local-m1", "local-m1", "agent:main~:local:dm:local-m1", "clarify", "local", True),
+            ("default", "local-abc", "20261209_seg2", "agent:main:local:dm:local-abc", "clarify", "local", True),
+            ("default", "20261209_seg2", "20261209_seg2", "agent:main:local:dm:local-abc", "clarify", "local", True),
+            ("default", "tg-root", "20261209_seg2", "agent:main:detached:tg-root", "clarify", "local", True),
+            ("default", "local-old", "local-old", "agent:main:local:local-old", "clarify", "local", True),
+            ("default", "local-bad", "local-bad", "agent:main:local:dm:", "clarify", "local", True),
+            ("default", "20261209_tg", "20261209_tg", "agent:main:telegram:dm:12345", "clarify", "telegram", False),
+        )
+        for profile, start_id, hook_id, hook_key, kind, platform, expects_deadline in cases:
+            with self.subTest(profile=profile, start_id=start_id, hook_id=hook_id, hook_key=hook_key, kind=kind), \
+                 tempfile.TemporaryDirectory() as home:
+                hooks, unload = {}, []
+                ctx = SimpleNamespace(
+                    profile_name=profile, current_cron_execution=lambda: None,
+                    register_hook=lambda name, callback: hooks.setdefault(name, []).append(callback),
+                    register_platform_handler=lambda *_: None, register_platform=lambda *_, **kw: None,
+                    register_tool=lambda **_: None, on_unload=unload.append,
+                    register_cli_command=lambda *_: None,
+                )
+                constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda **_: home)
+                with patch.dict(sys.modules, {"hermes_constants": constants, "gateway.platforms.send_targets": SimpleNamespace(StandaloneSendPolicy=lambda **kwargs: kwargs)}), \
+                     patch.object(Delivery, "_activity_post", return_value=True) as post, \
+                     patch.object(Delivery, "send", return_value=200), \
+                     patch.object(plugin, "clarify_wait", return_value=90):
+                    plugin.register(ctx)
+                    service = plugin._notifications
+                    try:
+                        _, device = recipient()
+                        device["activities"] = [{
+                            **follow(), "sessionKey": f"agent:{profile}:{start_id}",
+                            "mode": "manual", "currentRun": {"id": "turn-1", "startedAt": time.time()},
+                        }]
+                        service.devices.change(device=device)
+                        for cb in hooks["pre_llm_call"]:
+                            cb(session_id=start_id, turn_id="turn-1", task_id=start_id)
+                        for cb in hooks["pre_tool_call"]:
+                            cb(session_id=hook_id, turn_id="turn-1", tool_name="clarify", tool_call_id="c1", task_id=start_id)
+                        service.delivery.pending.join()
+                        self.assertEqual(post.call_args.args[1]["phase"], "working")
+
+                        for cb in hooks["on_human_input_request"]:
+                            cb(kind=kind, request_id="req-1", session_id=hook_id, session_key=hook_key,
+                               prompt="Which place?", platform=platform)
+                        service.delivery.pending.join()
+                        self.assertEqual(post.call_args.args[1]["phase"], "needsYou")
+                        self.assertEqual(post.call_args.args[1]["needsYou"], 1)
+                        if expects_deadline:
+                            self.assertAlmostEqual(post.call_args.args[1]["needsYouUntil"], time.time() + 90, delta=3)
+                        else:
+                            self.assertNotIn("needsYouUntil", post.call_args.args[1])
+
+                        for cb in hooks["on_human_input_resolved"]:
+                            cb(kind=kind, request_id="req-1", session_id=hook_id, session_key=hook_key, outcome="submitted")
+                        service.delivery.pending.join()
+                        self.assertEqual(post.call_args.args[1]["phase"], "working")
+                        self.assertEqual(post.call_args.args[1]["needsYou"], 0)
+                    finally:
+                        unload[0]()
+                        service.delivery.worker.join(2)
+
+    def test_compressed_second_turn_messaging_channel_and_multicard_clarify(self):
+        # 1) Root follow across Turn 1 compression into Turn 2 (pre_llm_call passes rotated segment
+        #    while HERMES_SESSION_KEY stays pinned to the logical root), plus compressed-segment
+        #    on_session_prompt richer alert and second-card countdown refresh.
+        # 2) Messaging channel (Telegram) mid-turn compression where pre_tool_call records the
+        #    segment alias before on_human_input_request arrives with the Telegram channel key.
+        with tempfile.TemporaryDirectory() as home:
+            hooks, unload = {}, []
+            ctx = SimpleNamespace(
+                profile_name="default", current_cron_execution=lambda: None,
+                register_hook=lambda name, callback: hooks.setdefault(name, []).append(callback),
+                register_platform_handler=lambda *_: None, register_platform=lambda *_, **kw: None,
+                register_tool=lambda **_: None, on_unload=unload.append,
+                register_cli_command=lambda *_: None,
+            )
+            constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda **_: home)
+            clock = [1000.0]
+            session_env = {"HERMES_SESSION_KEY": "agent:main:local:dm:local-root"}
+            ctx_mod = SimpleNamespace(get_session_env=lambda name: session_env.get(name, ""))
+            with patch.dict(sys.modules, {
+                "hermes_constants": constants,
+                "gateway.platforms.send_targets": SimpleNamespace(StandaloneSendPolicy=lambda **kwargs: kwargs),
+                "gateway.session_context": ctx_mod,
+            }), patch.object(Delivery, "_activity_post", return_value=True) as post, \
+                 patch.object(Delivery, "send", return_value=200) as ordinary, \
+                 patch.object(plugin, "clarify_wait", return_value=90):
+                plugin.register(ctx)
+                service = plugin._notifications
+                service.activities.now = lambda: clock[0]
+                try:
+                    _, device = recipient()
+                    # Follow stays on logical root across both turns.
+                    device["activities"] = [{
+                        **follow(), "sessionKey": "agent:default:local-root",
+                        "mode": "manual", "currentRun": {"id": "turn-1", "startedAt": 1000.0},
+                    }]
+                    service.devices.change(device=device)
+
+                    # Turn 1 starts on local-root, compresses to seg2, and finishes.
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="local-root", turn_id="turn-1", task_id="local-root")
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="20261209_seg2", turn_id="turn-1", completed=True)
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "replied")
+
+                    # Turn 2 starts on rotated segment 20261209_seg2 while follow is still local-root.
+                    clock[0] = 1010.0
+                    device["activities"][0]["currentRun"] = {"id": "turn-2", "startedAt": 1010.0}
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="20261209_seg2", turn_id="turn-2", task_id="local-root")
+                    for cb in hooks["pre_tool_call"]:
+                        cb(session_id="20261209_seg2", turn_id="turn-2", tool_name="clarify", tool_call_id="c2", task_id="local-root")
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["event"], "start")
+                    self.assertEqual(post.call_args.args[1]["phase"], "working")
+
+                    ordinary.reset_mock()
+                    for cb in hooks["on_human_input_request"]:
+                        cb(kind="clarify", request_id="req-batch", session_id="20261209_seg2",
+                           session_key="agent:main:local:dm:local-root", prompt="Q1\nQ2", platform="local")
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "needsYou")
+                    self.assertEqual(post.call_args.args[1]["needsYouUntil"], 1010 + 90)
+
+                    # Card 1 opens under conversation owner local-root -> richer choices alert matches!
+                    for cb in hooks["on_session_prompt"]:
+                        cb(session_id="local-root", kind="clarify", prompt_id="p1",
+                           params={"question": "Q1?", "choices": ["A", "B"]})
+                    service.delivery.pending.join()
+                    self.assertEqual(ordinary.call_args.args[1]["questionId"], "p1")
+                    self.assertEqual(ordinary.call_args.args[1]["options"], ["A", "B"])
+
+                    # Card 2 opens 60s later -> deadline refreshes to 1070 + 90 so Review doesn't expire early!
+                    clock[0] = 1070.0
+                    for cb in hooks["on_session_prompt"]:
+                        cb(session_id="local-root", kind="clarify", prompt_id="p2",
+                           params={"question": "Q2?", "choices": ["C", "D"]})
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "needsYou")
+                    self.assertEqual(post.call_args.args[1]["needsYouUntil"], 1070 + 90)
+
+                    for cb in hooks["on_human_input_resolved"]:
+                        cb(kind="clarify", request_id="req-batch", session_id="20261209_seg2",
+                           session_key="agent:main:local:dm:local-root", outcome="submitted")
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "working")
+
+                    # Messaging channel (Telegram) mid-turn compression: pre_tool_call records segment alias.
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:telegram:dm:12345"
+                    clock[0] = 1200.0
+                    device["activities"] = [{
+                        **follow(), "sessionKey": "agent:default:tg-orig",
+                        "mode": "manual", "currentRun": {"id": "tg-turn", "startedAt": 1200.0},
+                    }]
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="tg-orig", turn_id="tg-turn", task_id="tg-task")
+                    for cb in hooks["pre_tool_call"]:
+                        cb(session_id="tg-seg2", turn_id="tg-turn", tool_name="clarify", tool_call_id="c3", task_id="tg-task")
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "working")
+                    for cb in hooks["on_human_input_request"]:
+                        cb(kind="clarify", request_id="req-tg", session_id="tg-seg2",
+                           session_key="agent:main:telegram:dm:12345", prompt="Telegram Q?", platform="telegram")
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "needsYou")
+                    self.assertNotIn("needsYouUntil", post.call_args.args[1])
+
+                    # Delegated child turn inheriting parent's HERMES_SESSION_KEY must not stop the parent's run.
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:local:dm:parent-root"
+                    clock[0] = 1300.0
+                    device["activities"] = [{
+                        **follow(), "sessionKey": "agent:default:parent-root",
+                        "mode": "manual", "currentRun": {"id": "parent-turn", "startedAt": 1300.0},
+                    }]
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="parent-root", turn_id="parent-turn", task_id="parent-root")
+                    service.delivery.pending.join()
+                    self.assertEqual((post.call_args.args[1]["event"], post.call_args.args[1]["phase"]), ("start", "working"))
+                    count_before_child = post.call_count
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="child-1", turn_id="child-turn", task_id="child-1", parent_session_id="parent-root")
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="child-1", turn_id="child-turn", completed=True)
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_count, count_before_child, "child turn must not emit stopped on parent")
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="parent-root", turn_id="parent-turn", completed=True)
+                    service.delivery.pending.join()
+                    self.assertEqual((post.call_args.args[1]["event"], post.call_args.args[1]["phase"]), ("end", "replied"))
+
+                    # Both root and segment manually seeded for the same turn with DIFFERENT startedAt
+                    # timestamps collapse cleanly while preserving each target's announced startedAt
+                    # (required by the relay) and resisting late re-seeding even after an unfollowed sync.
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:local:dm:both-root"
+                    clock[0] = 1400.0
+                    t_root = str(uuid.uuid4())
+                    t_seg = str(uuid.uuid4())
+                    device["activities"] = [
+                        {**follow(), "trackingID": t_root, "sessionKey": "agent:default:both-root",
+                         "mode": "manual", "currentRun": {"id": "both-turn", "startedAt": 1400.0}},
+                        {**follow(), "trackingID": t_seg, "sessionKey": "agent:default:both-seg2",
+                         "mode": "manual", "currentRun": {"id": "both-turn", "startedAt": 1402.0}},
+                    ]
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="both-seg2", turn_id="both-turn", task_id="both-root")
+                    for cb in hooks["pre_tool_call"]:
+                        cb(session_id="both-seg2", turn_id="both-turn", tool_name="clarify", tool_call_id="c-both", task_id="both-root")
+                    for cb in hooks["on_human_input_request"]:
+                        cb(kind="clarify", request_id="req-both", session_id="both-seg2",
+                           session_key="agent:main:local:dm:both-root", prompt="Pick", platform="local")
+                    service.delivery.pending.join()
+                    # Merged target whose announced startedAt (1402) is later than stepAt (1400) clamps stepAt >= startedAt.
+                    seg_ny = [call.args[1] for call in post.call_args_list if call.args[1]["trackingID"] == t_seg and call.args[1]["phase"] == "needsYou"][-1]
+                    self.assertGreaterEqual(seg_ny["stepAt"], seg_ny["startedAt"])
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="both-seg2", turn_id="both-turn", completed=True)
+                    service.delivery.pending.join()
+                    ended_by_id = {call.args[1]["trackingID"]: call.args[1]["startedAt"]
+                                   for call in post.call_args_list[-2:] if call.args[1]["phase"] == "replied"}
+                    self.assertEqual(ended_by_id, {t_root: 1400.0, t_seg: 1402.0})
+                    # Unfollow completely, sync, then add a late follow on the segment alias:
+                    # must NOT re-seed the finished turn.
+                    device["activities"] = []
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    count_after_end = post.call_count
+                    device["activities"] = [
+                        {**follow(), "trackingID": str(uuid.uuid4()), "sessionKey": "agent:default:both-seg2",
+                         "mode": "manual", "currentRun": {"id": "both-turn", "startedAt": 1402.0}},
+                    ]
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_count, count_after_end)
+
+                    # Terminal hook is the first event to name a rotated segment, even when a manual seed
+                    # on that segment arrived just before end: both end cleanly and no late follow re-seeds it.
+                    clock[0] = 1450.0
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:telegram:dm:555"
+                    t_orig = str(uuid.uuid4())
+                    t_late_seg = str(uuid.uuid4())
+                    device["activities"] = [
+                        {**follow(), "trackingID": t_orig, "sessionKey": "agent:default:rot-orig",
+                         "mode": "manual", "currentRun": {"id": "rot-turn", "startedAt": 1450.0}},
+                    ]
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="rot-orig", turn_id="rot-turn", task_id="rot-task")
+                    device["activities"].append({
+                        **follow(), "trackingID": t_late_seg, "sessionKey": "agent:default:rot-seg2",
+                        "mode": "manual", "currentRun": {"id": "rot-turn", "startedAt": 1451.0},
+                    })
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="rot-seg2", turn_id="rot-turn", completed=True)
+                    service.delivery.pending.join()
+                    rot_ended = {call.args[1]["trackingID"]: call.args[1]["startedAt"]
+                                 for call in post.call_args_list[-2:] if call.args[1]["phase"] == "replied"}
+                    self.assertEqual(rot_ended, {t_orig: 1450.0, t_late_seg: 1451.0})
+                    device["activities"] = []
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    count_after_rot = post.call_count
+                    device["activities"] = [{
+                        **follow(), "trackingID": str(uuid.uuid4()), "sessionKey": "agent:default:rot-seg2",
+                        "mode": "manual", "currentRun": {"id": "rot-turn", "startedAt": 1451.0},
+                    }]
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_count, count_after_rot)
+
+                    # Older ended direct entry at seg-direct must NOT block tool() from discovering a newer
+                    # active run via turn_id + task_id and recording seg-direct as its alias for clarify.
+                    clock[0] = 1500.0
+                    device["activities"] = [{
+                        **follow(), "sessionKey": "agent:default:seg-direct",
+                        "mode": "manual", "currentRun": {"id": "old-seg-turn", "startedAt": 1500.0},
+                    }]
+                    service.devices.change(device=device)
+                    session_env["HERMES_SESSION_KEY"] = ""
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="seg-direct", turn_id="old-seg-turn")
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="seg-direct", turn_id="old-seg-turn", completed=True)
+                    clock[0] = 1510.0
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:telegram:dm:999"
+                    device["activities"] = [{
+                        **follow(), "sessionKey": "agent:default:root-new",
+                        "mode": "manual", "currentRun": {"id": "new-root-turn", "startedAt": 1510.0},
+                    }]
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="root-new", turn_id="new-root-turn", task_id="root-new-task")
+                    for cb in hooks["pre_tool_call"]:
+                        cb(session_id="seg-direct", turn_id="new-root-turn", tool_name="clarify", tool_call_id="c-new", task_id="root-new-task")
+                    for cb in hooks["on_human_input_request"]:
+                        cb(kind="clarify", request_id="req-new", session_id="seg-direct",
+                           session_key="agent:main:telegram:dm:999", prompt="Still works?", platform="telegram")
+                    service.delivery.pending.join()
+                    self.assertEqual(service.activities.runs["agent:default:root-new"]["stepFields"]["steps"], 1)
+                    self.assertEqual(post.call_args.args[1]["phase"], "needsYou")
+                    # Ending new-root-turn makes seg-direct's newer ended alias beat its older ended direct run,
+                    # so a late manual follow on seg-direct does NOT restart the finished turn.
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="seg-direct", turn_id="new-root-turn", completed=True)
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_args.args[1]["phase"], "replied")
+                    device["activities"] = []
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    count_after_alias_end = post.call_count
+                    device["activities"] = [{
+                        **follow(), "trackingID": str(uuid.uuid4()), "sessionKey": "agent:default:seg-direct",
+                        "mode": "manual", "currentRun": {"id": "new-root-turn", "startedAt": 1510.0},
+                    }]
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_count, count_after_alias_end)
+                    # A delayed manual follow for an even older ended turn (old-seg-turn) with a phone-skewed
+                    # startedAt newer than new-root-turn must also never reopen the finished turn, even after
+                    # a subsequent turn replaces or deletes old-seg-turn's slot in self.runs.
+                    clock[0] = 1520.0
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="seg-direct", turn_id="replacing-seg-turn")
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="seg-direct", turn_id="replacing-seg-turn", completed=True)
+                    device["activities"] = []
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    count_after_replace = post.call_count
+                    device["activities"] = [{
+                        **follow(), "trackingID": str(uuid.uuid4()), "sessionKey": "agent:default:seg-direct",
+                        "mode": "manual", "currentRun": {"id": "old-seg-turn", "startedAt": 1530.0},
+                    }]
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    service.delivery.pending.join()
+                    self.assertEqual(post.call_count, count_after_replace)
+
+                    # Manual follow seeding a rotated messaging-channel segment before its first clarify tool call
+                    # still merges into the original run on pre_tool_call so BOTH targets flip to needsYou and end cleanly.
+                    clock[0] = 1600.0
+                    session_env["HERMES_SESSION_KEY"] = "agent:main:telegram:dm:777"
+                    t_tg_orig = str(uuid.uuid4())
+                    t_tg_seg = str(uuid.uuid4())
+                    device["activities"] = [{
+                        **follow(), "trackingID": t_tg_orig, "sessionKey": "agent:default:tg-seed-orig",
+                        "mode": "manual", "currentRun": {"id": "tg-seed-turn", "startedAt": 1600.0},
+                    }]
+                    service.devices.change(device=device)
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="tg-seed-orig", turn_id="tg-seed-turn", task_id="tg-seed-task")
+                    device["activities"].append({
+                        **follow(), "trackingID": t_tg_seg, "sessionKey": "agent:default:tg-seed-seg2",
+                        "mode": "manual", "currentRun": {"id": "tg-seed-turn", "startedAt": 1602.0},
+                    })
+                    service.devices.change(device=device)
+                    service.activities.sync()
+                    for cb in hooks["pre_tool_call"]:
+                        cb(session_id="tg-seed-seg2", turn_id="tg-seed-turn", tool_name="clarify", tool_call_id="c-tg-seed", task_id="tg-seed-task")
+                    for cb in hooks["on_human_input_request"]:
+                        cb(kind="clarify", request_id="req-tg-seed", session_id="tg-seed-seg2",
+                           session_key="agent:main:telegram:dm:777", prompt="Both see this?", platform="telegram")
+                    service.delivery.pending.join()
+                    tg_needs_you = {call.args[1]["trackingID"]: call.args[1]["phase"]
+                                    for call in post.call_args_list[-2:] if call.args[1]["phase"] == "needsYou"}
+                    self.assertEqual(tg_needs_you, {t_tg_orig: "needsYou", t_tg_seg: "needsYou"})
+                    for cb in hooks["on_session_end"]:
+                        cb(session_id="tg-seed-seg2", turn_id="tg-seed-turn", completed=True)
+                    service.delivery.pending.join()
+                    tg_ended = {call.args[1]["trackingID"]: call.args[1]["startedAt"]
+                                for call in post.call_args_list[-2:] if call.args[1]["phase"] == "replied"}
+                    self.assertEqual(tg_ended, {t_tg_orig: 1600.0, t_tg_seg: 1602.0})
+                finally:
+                    unload[0]()
+                    service.delivery.worker.join(2)
+
+    def test_unbound_approval_context_default_does_not_collide_unrelated_turns(self):
+        # `approval.context.get_current_session_key()` defaults to "default" when no default arg is passed;
+        # `_current_routed_session_id` passes default="" and ignores non-`agent:` values.
+        with tempfile.TemporaryDirectory() as home:
+            hooks, unload = {}, []
+            ctx = SimpleNamespace(
+                profile_name="default", current_cron_execution=lambda: None,
+                register_hook=lambda name, callback: hooks.setdefault(name, []).append(callback),
+                register_platform_handler=lambda *_: None, register_platform=lambda *_, **kw: None,
+                register_tool=lambda **_: None, on_unload=unload.append,
+                register_cli_command=lambda *_: None,
+            )
+            constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda **_: home)
+            ctx_mod = SimpleNamespace(get_session_env=lambda _name: "")
+            approval_mod = SimpleNamespace(get_current_session_key=lambda default="default": default)
+            with patch.dict(sys.modules, {
+                "hermes_constants": constants,
+                "gateway.platforms.send_targets": SimpleNamespace(StandaloneSendPolicy=lambda **kwargs: kwargs),
+                "gateway.session_context": ctx_mod,
+                "approval.context": approval_mod,
+            }):
+                plugin.register(ctx)
+                service = plugin._notifications
+                try:
+                    for cb in hooks["pre_llm_call"]:
+                        cb(session_id="chat-a", turn_id="turn-a")
+                        cb(session_id="chat-b", turn_id="turn-b")
+                    self.assertIn("agent:default:chat-a", service.activities.runs)
+                    self.assertIn("agent:default:chat-b", service.activities.runs)
+                    self.assertNotIn("agent:default:default", service.activities.runs)
+                finally:
+                    unload[0]()
+                    service.delivery.worker.join(2)
 
     def test_a_sudo_prompt_never_counts_as_needing_you(self):
         with tempfile.TemporaryDirectory() as home:
