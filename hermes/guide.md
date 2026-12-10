@@ -64,10 +64,10 @@ The app is made for working with agents rather than for messaging people. A mess
 
 ## Their device
 
-- In Connectors, This iPhone (or This Mac, This iPad) lets you read their calendar, reminders, contacts, location and Health data, and add events and reminders. Access is set per agent: Never, Ask Every Time, Add Only or Always. [This iPhone](moonstone://settings/share-with-agents)
+- In Connectors, This iPhone (or This Mac, This iPad) lets you read their calendar, reminders, contacts, location and Health data, add events and reminders, complete and edit reminders, log water, coffee, meals, weight and mindful minutes to Health, and set alarms and timers [iPhone, iPad]. Access is set per agent: Never, Ask Every Time, Add Only (Log Only for Health) or Always. [This iPhone](moonstone://settings/share-with-agents)
 - What you read from an iPhone or iPad works only while the app is open there. On a Mac, sharing works whenever the app is running, so automations can use it too.
 - [OpenClaw] It takes the plugin, and the first setup takes owner access, or a setup code from the gateway, which the app walks through.
-- [Hermes] Moonstone answers Hermes's own `mobile_*` tools (Hermes 0.23.6 and later, no plugin), which also log water, coffee, meals and more to Health, complete and edit reminders, and set alarms and timers [iPhone, iPad]. Those tools' messages name Nous's Hermes Agent app: here, access is set in Moonstone, and a call that waits needs Moonstone open.
+- [Hermes] Moonstone answers Hermes's own `mobile_*` tools (Hermes 0.23.6 and later, no plugin). Those tools' messages name Nous's Hermes Agent app: here, access is set in Moonstone, and a call that waits needs Moonstone open.
 
 ## Making it theirs
 

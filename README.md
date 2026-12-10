@@ -60,7 +60,7 @@ The plugin changes nothing. Only you can: the card's Switch changes that chat's 
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:linuz90/moonstone-plugin#v0.12.1 --force --accept-capabilities
+openclaw plugins install git:linuz90/moonstone-plugin#v0.13.0 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 

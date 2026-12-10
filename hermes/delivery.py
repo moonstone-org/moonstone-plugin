@@ -25,7 +25,7 @@ LOG = logging.getLogger("moonstone.notifications")
 def forwarder_origin():
     """The one host this plugin posts to, so a registration can't aim your Hermes elsewhere.
     Set MOONSTONE_FORWARDER_ORIGIN only to test against a forwarder of your own."""
-    return os.environ.get("MOONSTONE_FORWARDER_ORIGIN", "https://openclaw-client-relay.linuz90.workers.dev")
+    return os.environ.get("MOONSTONE_FORWARDER_ORIGIN", "https://relay.moonstone.chat")
 
 
 MAX_MUTED = 256

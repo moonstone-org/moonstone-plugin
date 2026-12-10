@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { feedbackCue, registerDeviceTools } from "../device-tools.ts";
 
 const sessionKey = "agent:juno:ios-native-chat";
-const commands = ["moonstone.health.query", "moonstone.location.current", "moonstone.calendar.events", "moonstone.calendar.add", "moonstone.reminders.list", "moonstone.reminders.add", "moonstone.contacts.search", "moonstone.topics.list", "moonstone.chats.update", "moonstone.places.show"];
+const commands = ["moonstone.health.summary", "moonstone.health.log", "moonstone.location.current", "moonstone.calendar.events", "moonstone.calendar.add", "moonstone.reminders.list", "moonstone.reminders.add", "moonstone.reminders.update", "moonstone.contacts.search", "moonstone.alarms.list", "moonstone.alarms.create", "moonstone.timers.start", "moonstone.alarms.cancel", "moonstone.topics.list", "moonstone.chats.update", "moonstone.places.show"];
 const device = (nodeId = "phone-1", deviceFamily = "iPhone", overrides = {}) => ({ nodeId, deviceFamily, displayName: nodeId, clientId: "openclaw-ios", clientMode: "node", connected: true, commands, ...overrides });
 
 function harness() {
@@ -38,9 +38,9 @@ test("the fixed catalog survives no devices, connection, disconnection and shari
   const h = harness();
   const snapshot = () => h.tools().map(({ name, description, parameters }: any) => ({ name, description, parameters }));
   const offline = snapshot();
-  assert.equal(offline.length, 28);
-  for (const [family, count] of [["iphone", 10], ["ipad", 10], ["mac", 8]] as const) assert.equal(offline.filter(({ name }: any) => name.startsWith(`moonstone_${family}_`)).length, count);
-  assert.equal(offline.some(({ name }: any) => /^moonstone_mac_(health|location)$/.test(name)), false);
+  assert.equal(offline.length, 41);
+  for (const [family, count] of [["iphone", 16], ["ipad", 16], ["mac", 9]] as const) assert.equal(offline.filter(({ name }: any) => name.startsWith(`moonstone_${family}_`)).length, count);
+  assert.equal(offline.some(({ name }: any) => /^moonstone_mac_(health|health_log|location|alarms|alarms_set|timers_start|alarms_cancel)$/.test(name)), false);
   h.nodes = [device()];
   assert.deepEqual(snapshot(), offline);
   h.nodes = [device("phone-1", "iPhone", { commands: [] })];
@@ -58,7 +58,7 @@ test("device capability status is explicit and read-only", () => {
   assert.deepEqual(status.options, { scope: "operator.read" });
   let reply;
   status.handler({ respond: (...args: unknown[]) => { reply = args; } });
-  assert.deepEqual(reply, [true, { protocol: 2 }]);
+  assert.deepEqual(reply, [true, { protocol: 3 }]);
 });
 
 test("an offline tool tells the agent to open the named family without invoking another device", async () => {

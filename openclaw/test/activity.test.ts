@@ -7,13 +7,13 @@ import { join } from "node:path";
 import { stripTypeScriptTypes } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Activities, forwardActivity, parseActivities, parseActivity, type ActivityEvent } from "../activity.ts";
-import { DeviceFile, parseDevice, type Device } from "../devices.ts";
+import { DeviceFile, forwarderOrigin, parseDevice, type Device } from "../devices.ts";
 import { stepKind } from "../steps.ts";
 
 const trackingID = "7b34eddb-598a-41e0-946e-fd7d0090a124";
 function device(overrides = {}): Device {
   const key = createECDH("prime256v1"); key.generateKeys();
-  return { v: 2, id: "one", forwarder: "https://openclaw-client-relay.linuz90.workers.dev/v1/forward/one", token: "fake", p256dh: key.getPublicKey().toString("base64url"), auth: Buffer.alloc(16).toString("base64url"), activities: [{ trackingID, sessionKey: "agent:a:ios-native-one", mode: "long", backgrounded: true, eligible: false, ...overrides }] };
+  return { v: 2, id: "one", forwarder: `${forwarderOrigin()}/v1/forward/one`, token: "fake", p256dh: key.getPublicKey().toString("base64url"), auth: Buffer.alloc(16).toString("base64url"), activities: [{ trackingID, sessionKey: "agent:a:ios-native-one", mode: "long", backgrounded: true, eligible: false, ...overrides }] };
 }
 /** Older tests keep the time rule alone (20 s, no settle, no window); `timing` sets the rest. */
 function fixture(timing: { threshold?: number; settle?: number; quick?: number; window?: number } = {}) {
@@ -610,7 +610,7 @@ async function loadPlugin(prefix: string) {
     close() { service.stop(); delete (globalThis as any).__moonstoneActivityTest; rmSync(folder, { recursive: true }); } };
 }
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
-const other = (id: string) => ({ ...device(), id, forwarder: `https://openclaw-client-relay.linuz90.workers.dev/v1/forward/${id}`, activities: undefined });
+const other = (id: string) => ({ ...device(), id, forwarder: `${forwarderOrigin()}/v1/forward/${id}`, activities: undefined });
 
 test("an approval alerts every device at once, the one whose row shows its chat included", async () => {
   const original = globalThis.fetch, alerted: string[] = [];

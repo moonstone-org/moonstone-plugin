@@ -18,6 +18,10 @@ const families: Family[] = ["iPhone", "iPad", "Mac"];
 // node plugin tools (README, "What could break between OpenClaw releases").
 const callTimeoutMs = (node: Node) => node.clientId === "openclaw-macos" ? 30 * 60_000 : 30_000;
 const day = "A day (2026-11-06) or a local date and time (2026-11-06T10:00), in the user's time zone.";
+const instant = "An ISO 8601 date and time with the user's UTC offset (2026-11-06T10:00:00+01:00).";
+// The device's Health categories (App/Node/HealthData+Summary.swift), and those it logs (HealthData+Log.swift).
+const healthMetrics = ["steps", "walking_running_distance", "cycling_distance", "flights_climbed", "active_energy", "resting_energy", "exercise_minutes", "stand_minutes", "heart_rate", "resting_heart_rate", "walking_heart_rate", "heart_rate_variability", "vo2_max", "respiratory_rate", "blood_oxygen", "blood_pressure", "blood_glucose", "wrist_temperature", "lean_body_mass", "body_mass_index", "height", "weight", "body_fat", "dietary_energy", "protein", "carbohydrates", "fat", "sugar", "fiber", "sodium", "caffeine", "water", "sleep", "mindful_minutes", "workouts"];
+const logMetrics = ["weight", "body_fat", "dietary_energy", "protein", "carbohydrates", "fat", "sugar", "fiber", "sodium", "caffeine", "water", "mindful_minutes"];
 const reach = (family: Family) => family === "Mac"
   ? "Reaches the user's Mac whenever the Moonstone app is running there, automations included. The user may be asked to allow each request, and nobody may be at the Mac to answer."
   : `Reaches the user's ${family} through the Moonstone app, so it works only while the app is open or was just used; it fails when the ${family} is locked or the app is closed, so don't rely on it in automations. The user may be asked to allow each request.`;
@@ -25,17 +29,27 @@ const object = (properties: Schema, required: string[] = []): Schema => ({ type:
 const string = (description?: string): Schema => ({ type: "string", ...description ? { description } : {} });
 
 // The public plugin owns the agent-facing catalog; App/Node/{PhoneTools,DisplayTools}.swift
-// owns device-side validation and execution. Keep functional parameters aligned with those handlers.
+// owns device-side validation and execution, shared with Hermes's mobile connector where the
+// arguments match its (Health, alarms and timers, a reminder's changes). Keep functional parameters aligned with those handlers.
 // A fixed catalog avoids claude-cli replacing its resumed session when a device disconnects (#276).
 const definitions: Definition[] = [
   {
-    suffix: "health", command: "moonstone.health.query", mobileOnly: true,
-    description: f => `Reads the user's Apple Health data, summed up per day on their ${f}: steps, walking and running distance, active energy, exercise minutes, resting heart rate, heart rate variability, sleep (time asleep, stages, when they fell asleep and woke up), weight, mindful minutes, and workouts. Use it when the user asks about their activity, sleep, fitness or health trends. ${reach(f)}`,
+    suffix: "health", command: "moonstone.health.summary", mobileOnly: true,
+    description: f => `Reads the user's Apple Health data on their ${f}, totalled or averaged over a range and per hour, day, week or month: activity, energy, heart, breathing and blood readings, body measurements, nutrition, sleep (hours asleep, in bed and awake, stages, when they fell asleep and woke up), mindful minutes and workouts. Use it when the user asks about their activity, sleep, fitness, food or health trends. Null means no data, or that Health access was declined: Health can't tell which. ${reach(f)}`,
     parameters: object({
-      start: string(`First day, inclusive. ${day} Defaults to 6 days before end.`),
-      end: string("Last day, inclusive. Defaults to today. At most 92 days in all."),
-      metrics: { type: "array", items: { type: "string", enum: ["steps", "distance", "activeEnergy", "exercise", "restingHeartRate", "heartRateVariability", "sleep", "weight", "mindfulness", "workouts"] }, description: "Only these. Defaults to all." },
-    }),
+      start: string(`From, inclusive. ${instant}`), end: string(`Until, exclusive. ${instant} At most two years after start.`),
+      metrics: { type: "array", minItems: 1, items: { type: "string", enum: healthMetrics }, description: "Only these. Defaults to all." },
+      interval: { type: "string", enum: ["hour", "day", "week", "month"], description: "How the series is split. Hourly covers up to 4 days, daily up to 92. Defaults to day up to 92 days, week beyond." },
+    }, ["start", "end"]),
+  },
+  {
+    suffix: "health_log", command: "moonstone.health.log", mobileOnly: true,
+    description: f => `Logs entries to the user's Apple Health on their ${f}, all at one moment: water (mL), caffeine (mg), sodium (mg), dietary_energy (kcal), protein, carbohydrates, fat, sugar and fiber (g), weight (kg), body_fat (percent) and mindful_minutes (a session ending then). Use it when the user tells you what they drank, ate, weighed or meditated and wants it in Health. Put a meal's nutrients in one call. ${reach(f)}`,
+    parameters: object({
+      entries: { type: "array", minItems: 1, maxItems: 20, items: object({ metric: { type: "string", enum: logMetrics }, value: { type: "number", exclusiveMinimum: 0 } }, ["metric", "value"]) },
+      date: string(`When it happened, within the past year. ${instant} Defaults to now.`),
+      food: string("The food or drink, for nutrition entries (\"espresso\", \"chicken salad\")."),
+    }, ["entries"]),
   },
   {
     suffix: "location", command: "moonstone.location.current", mobileOnly: true,
@@ -62,7 +76,7 @@ const definitions: Definition[] = [
   },
   {
     suffix: "reminders", command: "moonstone.reminders.list",
-    description: f => `Lists the user's reminders from the Reminders app on their ${f}, with due dates, notes, priority and list, and the names of their lists. Use it when the user asks what's on their to-do list. ${reach(f)}`,
+    description: f => `Lists the user's reminders from the Reminders app on their ${f}, with ids, due dates, notes, priority and list, and the names of their lists. Use it when the user asks what's on their to-do list. ${reach(f)}`,
     parameters: object({
       status: { type: "string", enum: ["incomplete", "completed", "all"], description: "Defaults to incomplete." },
       list: string("Only this list."), query: string("Only reminders whose title or notes contain this."),
@@ -78,9 +92,44 @@ const definitions: Definition[] = [
     }, ["title"]),
   },
   {
+    suffix: "reminders_update", command: "moonstone.reminders.update",
+    description: f => `Completes or changes a reminder in the Reminders app on the user's ${f}, by the id the reminders tool lists: mark it done (completed: true) or not, rename it, change its notes, due date, priority or list. Use it when the user says they did something or asks to change a reminder. ${reach(f)}`,
+    parameters: object({
+      id: string("The reminder's id, from the reminders tool."), completed: { type: "boolean" }, title: string(), notes: string("Empty clears them."),
+      due: string(`${day} With a time, the reminder alerts then.`), clear_due: { type: "boolean", enum: [true], description: "Removes the due date." },
+      list: string("Moves it to the list with this name."), priority: { type: "string", enum: ["none", "low", "medium", "high"] },
+    }, ["id"]),
+  },
+  {
     suffix: "contacts", command: "moonstone.contacts.search",
     description: f => `Searches the user's contacts on their ${f} by name, nickname, company, email or phone number, and returns each match's phone numbers, emails, postal addresses, birthday, job and related people ("mother", "partner"). Use it when the user asks for someone's details, or when you need a number, email or address for someone they name. ${reach(f)}`,
     parameters: object({ query: string('Words from the name or company ("luca rossi", "dentist"), an email, or part of a phone number.'), limit: { type: "integer", description: "Defaults to 10, at most 25." } }, ["query"]),
+  },
+  {
+    suffix: "alarms", command: "moonstone.alarms.list", mobileOnly: true,
+    description: f => `Lists the alarms and timers you set on the user's ${f} with your alarm and timer tools, with their ids, labels, when they ring and whether they're paused. Those other agents set, and the Clock app's, aren't listed. ${reach(f)}`,
+    parameters: object({}),
+  },
+  {
+    suffix: "alarms_set", command: "moonstone.alarms.create", mobileOnly: true,
+    description: f => `Sets an alarm on the user's ${f} that rings like the Clock app's, through Silent mode and Focus, with Snooze. Give either at, for one moment, or time, for the next time the clock shows it, with weekdays to repeat it. Use it when the user asks to be woken or alerted at a time. ${reach(f)}`,
+    parameters: object({
+      at: string(`One moment. ${instant}`), time: string("A time of day as HH:MM (07:30), on the user's clock."),
+      weekdays: { type: "array", minItems: 1, items: { type: "string", enum: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] }, description: "With time: repeats every week on these days." },
+      label: string("What it's for, up to 100 characters. Defaults to Alarm."),
+    }),
+  },
+  {
+    suffix: "timers_start", command: "moonstone.timers.start", mobileOnly: true,
+    description: f => `Starts a countdown timer on the user's ${f}, shown on the Lock Screen with Pause and Stop, that rings when it ends. Use it when the user asks for a timer. ${reach(f)}`,
+    parameters: object({
+      duration_seconds: { type: "integer", minimum: 1, maximum: 86_400 }, label: string("What it's for, up to 100 characters. Defaults to Timer."),
+    }, ["duration_seconds"]),
+  },
+  {
+    suffix: "alarms_cancel", command: "moonstone.alarms.cancel", mobileOnly: true,
+    description: f => `Cancels an alarm or timer you set on the user's ${f}, by the id your alarms tool lists. ${reach(f)}`,
+    parameters: object({ id: string("The alarm's or timer's id, from the alarms tool.") }, ["id"]),
   },
   {
     suffix: "chats", command: "moonstone.topics.list",
@@ -155,5 +204,5 @@ export function registerDeviceTools(api: Pick<OpenClawPluginApi, "registerTool" 
       return { content: [{ type: "text", text: JSON.stringify(payload) ?? "null" }], details: payload };
     },
   })), { names: catalog.map(({ name }) => name) });
-  api.registerGatewayMethod("moonstone.devices.status", ({ respond }) => respond(true, { protocol: 2 }), { scope: "operator.read" });
+  api.registerGatewayMethod("moonstone.devices.status", ({ respond }) => respond(true, { protocol: 3 }), { scope: "operator.read" });
 }
