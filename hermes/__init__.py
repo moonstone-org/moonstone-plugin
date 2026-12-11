@@ -18,7 +18,7 @@ from .cron import CronDelivery, adapter as cron_adapter
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -30,12 +30,20 @@ MESSAGING_PLATFORMS = frozenset((
 # Hermes puts a platform's hint in the system prompt of each chat on it, and of each scheduled job
 # delivering to it. Without one, a Moonstone chat was told nothing about files, and its agent offered to
 # send a ZIP through Telegram. Moonstone shows each MEDIA: line in a reply as the file, as Hermes Desktop does.
+# Hermes asks for a key itself only when a skill declares one, so an agent setting up a service sent the person
+# to Terminal to edit .env and restart the gateway. Moonstone draws the key link as a masked field that saves it,
+# and the app's own seed for the chats it makes says the same.
 PLATFORM_HINT = (
     "You are chatting with the person in Moonstone, a native iPhone, iPad and Mac app. Markdown supports tables, "
     "task lists, code, Mermaid diagrams, and math in \\(...\\) or $$...$$. Deliver files by writing "
     "MEDIA:/absolute/path/to/file on a line of its own, any file type: pictures and videos show in the chat, "
     "everything else becomes a file the person can open, save and share. A file sent this way reaches them "
-    "here, so no other channel is needed."
+    "here, so no other channel is needed. When you need an API key or another secret from the person, write "
+    "[Add NAME](moonstone://settings/keys/NAME) on a line of its own, NAME being its environment variable, "
+    "after saying what it's for: Moonstone shows a masked field that saves it to this profile's .env and tells "
+    "you once it's added. Hermes's own tools read it from your next turn, with no restart; terminal commands "
+    "don't see it unless Hermes passes it on (a skill declaring it, or terminal.env_passthrough), which it "
+    "never does for keys its own tools use. Don't ask them to paste a key here or to add one from a terminal."
 )
 
 

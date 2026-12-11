@@ -5,18 +5,15 @@
 // turn never came, or the chat is muted on that device. The turn's prompt row isn't a promise of
 // OpenClaw's: README.md, "What could break between OpenClaw releases".
 
+import { isAtLeast } from "./version.js";
 
 /** The first OpenClaw that hands a failure to the agent of the chat the job was made in. */
-const REPAIR_VERSION = [2026, 11, 10];
+const REPAIR_VERSION = [2026, 11, 10]         ;
 
 /** Whether this OpenClaw hands failures to agents, from its `runtime.version` (`2026.11.10`, maybe
  * with a suffix). Unknown is no: its alerts go at once, as before. */
 export function repairsFailures(version         )          {
-  if (typeof version !== "string") return false;
-  const parts = version.match(/^(\d+)\.(\d+)\.(\d+)/u)?.slice(1).map(Number);
-  if (!parts) return false;
-  for (let i = 0; i < 3; i++) if (parts[i] !== REPAIR_VERSION[i]) return parts[i] > REPAIR_VERSION[i];
-  return true;
+  return isAtLeast(version, REPAIR_VERSION);
 }
 
 /** The repair turn's prompt, from `onSessionTranscriptUpdate`: a `user` row the scheduler wrote

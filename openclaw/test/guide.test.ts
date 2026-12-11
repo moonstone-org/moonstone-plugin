@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { guideToolName, registerGuideTool } from "../guide.ts";
 
-function harness(list: () => Promise<any>) {
+function harness(list: () => Promise<any>, openclaw?: string) {
   let factory: any;
   let names: string[] = [];
-  registerGuideTool({ registerTool: (registered: any, options: any) => { factory = registered; names = options.names; }, runtime: { nodes: { list } } } as any, "9.9.9");
+  registerGuideTool({ registerTool: (registered: any, options: any) => { factory = registered; names = options.names; }, runtime: { version: openclaw, nodes: { list } } } as any, "9.9.9");
   return { names, tool: () => factory({ sessionKey: "agent:juno:ios-native-chat" })[0] };
 }
 
@@ -28,6 +28,15 @@ test("without a node inventory the guide still answers", async () => {
   const text = (await harness(async () => { throw new Error("no nodes"); }).tool().execute("call-1", {})).content[0].text;
   assert.match(text, /## How this guide works/);
   assert.doesNotMatch(text, /Sharing with agents/);
+});
+
+test("the guide says whether this OpenClaw connects services in a chat, by its version", async () => {
+  const text = async (openclaw?: string) => (await harness(async () => ({ nodes: [] }), openclaw).tool().execute("call-1", {})).content[0].text;
+  assert.match(await text("2026.12.8"), /- OpenClaw 2026\.12\.8, with the Moonstone Plugin 9\.9\.9\.\n- It connects online services in a chat/);
+  assert.match(await text("2026.12.1-beta.2"), /It connects online services in a chat/);
+  assert.match(await text("2026.11.10"), /only through Settings › Connectors: OpenClaw 2026\.12\.1 and later/);
+  // A version it can't read gets the Connectors link, which works on every gateway.
+  assert.match(await text(), /- OpenClaw, with the Moonstone Plugin 9\.9\.9\.\n- It connects online services only through Settings/);
 });
 
 test("Hermes ships the same guide, and the manifest declares the tool", () => {

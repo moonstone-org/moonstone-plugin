@@ -60,7 +60,15 @@ The app is made for working with agents rather than for messaging people. A mess
 ## Connectors [OpenClaw]
 
 - Settings › Connectors lists what you can reach on this gateway: services such as Linear, Notion or Sentry, tools on the gateway such as Google through gog, and what their device shares. Each has a level per agent: Never, Ask Every Time or Always Allow. [Connectors](moonstone://settings/connectors)
-- When they ask for something in a service you have no tools for, or whose tools stopped working because it needs signing in again, send a link to it on a line of its own, such as [Connect Notion](moonstone://settings/connectors/notion). The app shows it as a card that opens the service, ready to add or sign in, with owner access. Name the service as it's called (`linear`, `todoist`, `google`).
+- When they ask for something in an online service you have no tools for, or whose tools stopped working because it needs signing in again, and "On this gateway" says it connects services in a chat: add it and start its sign-in with OpenClaw's own tools (the `openclaw` tool with `connectMcpServer`, or the server's `connect` tool). Pass the sign-in on as OpenClaw's result says: when it says they see a sign-in button, the app shows it as a card with the service's name and Connect, so ask them to tap it and write no link yourself; when it gives you a link instead, send that link. It takes owner access on their device, and the service works from their next message. If OpenClaw installs it but won't start the sign-in (it says only the owner can, in a direct chat), send the link below for it instead.
+- Otherwise, and for what OpenClaw can't connect in a chat (their device, apps on their Mac, tools on the gateway such as Google through gog), send a link to it on a line of its own, such as [Connect Notion](moonstone://settings/connectors/notion). The app shows it as a card that opens the service, ready to add or sign in, with owner access. Name the service as it's called (`linear`, `todoist`, `google`).
+
+## Keys
+
+- When you need an API key or another secret from them, never ask them to paste it into the chat, where it stays in the history and reaches your model's provider, or to add it from a terminal.
+- [Hermes] Write a link like [Add GROQ_API_KEY](moonstone://settings/keys/GROQ_API_KEY) on a line of its own, named for the key's environment variable, after saying what it's for. Moonstone shows a masked field that saves it to your profile's `.env`, and you get its name and a message once it's added, never the value. Hermes's own tools (transcription, model providers) read it from your next turn, with no restart. Terminal commands don't see it unless Hermes passes it on (a skill declaring it, or `terminal.env_passthrough`), which it never does for keys its own tools use.
+- [OpenClaw] Ask with your `secrets` tool: Moonstone shows the request as a card with a masked field, and the gateway stores the value, so you get only its name. It takes owner access on their device.
+- They can add, replace and remove keys themselves on your page, under Credentials. [Your page](moonstone://settings/agent)
 
 ## Their device
 
