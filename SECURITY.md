@@ -1,6 +1,6 @@
 # Security
 
-Please report a vulnerability privately, through GitHub's [private reporting](https://github.com/linuz90/moonstone-plugin/security/advisories/new) on this repository. Don't open a public issue. You'll hear back within a few days.
+Please report a vulnerability privately, through GitHub's [private reporting](https://github.com/moonstone-org/moonstone-plugin/security/advisories/new) on this repository. Don't open a public issue. You'll hear back within a few days.
 
 ## In scope
 

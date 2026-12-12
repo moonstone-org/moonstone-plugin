@@ -1,9 +1,18 @@
-// A failed scheduled task's alert, held while OpenClaw hands the failure to an agent. From 2026.11.10
-// a job an agent made in a chat gets a turn there when it fails ("Automation repair request from the
-// scheduler…"), and the agent's reply, which alerts as a reply, is the person's notice. The failed
-// alert waits for that turn and goes only where its reply doesn't alert: the agent stayed silent, the
-// turn never came, or the chat is muted on that device. The turn's prompt row isn't a promise of
-// OpenClaw's: README.md, "What could break between OpenClaw releases".
+// A failed scheduled task's alert, held while OpenClaw retries the job or hands the failure to an
+// agent.
+// - OpenClaw retries a run that failed on a passing error (overloaded, rate limited, a dropped
+//   connection, a timeout), by default 30 s, 1 min and 5 min later, when that's sooner than its next
+//   run, and alerts only once those fail too (`resolveTransientCronRetryDecision`). The hook doesn't
+//   say a retry is coming, so a failure whose job runs again within 5 minutes waits for that run,
+//   three in a row at most and 15 minutes past its time at most: a run that works drops it.
+// - From 2026.11.10 a job an agent made in a chat gets a turn there when it fails ("Automation repair
+//   request from the scheduler…"), and the agent's reply, which alerts as a reply, is the person's
+//   notice. The failed alert waits for that turn and goes only where its reply doesn't alert: the
+//   agent stayed silent, the turn never came, or the chat is muted on that device. OpenClaw starts
+//   that turn while it retries only for a job's own timeout, which it means to tell at once, so the
+//   turn decides even then.
+// Neither the retries nor the turn's prompt row is a promise of OpenClaw's: README.md, "What could
+// break between OpenClaw releases".
 
 import { isAtLeast } from "./version.js";
 
@@ -35,26 +44,55 @@ export function repairBrief(update                                              
 
 
 /** The turn's prompt lands seconds after the failure (5 s on 2026.11.10), later behind a run already
- * going in that chat; the turn itself is the agent's to finish, within OpenClaw's own limit. */
-const clock        = { later: setTimeout, cancel: clearTimeout, briefMs: 90_000, runMs: 15 * 60_000 };
+ * going in that chat; the turn itself, like a retried run, is the agent's to finish, within OpenClaw's
+ * own limit. OpenClaw's last retry comes 5 minutes after a failure. */
+const clock        = { later: setTimeout, cancel: clearTimeout, briefMs: 90_000, runMs: 15 * 60_000, retryMs: 5 * 60_000 };
+/** OpenClaw's retries after one failure (`DEFAULT_MAX_TRANSIENT_RETRIES`). */
+const RETRIES = 3;
+
+
 
 /** `send(message, toldIn)`: `toldIn` is the chat whose reply already told the person, for the
- * devices that alert that reply to skip it. */
+ * devices that alert that reply to skip it. `repairs`: the gateway hands failures to agents
+ * (`repairsFailures`). */
 export class HeldFailures {
-  /** By job. `briefed` orders the turns begun in one chat, which run one after another there. */
-          held = new Map                                                                                                   ();
+  /** By job. `briefed` orders the turns begun in one chat, which run one after another there;
+   * `retries` counts the runs in a row this alert has waited for. */
+          held = new Map                                                                                                                     ();
           briefs = 0;
-          send                                             ;
+          send      ;
+          repairs         ;
           time       ;
 
-  constructor(send                                             , time        = clock) { this.send = send; this.time = time; }
+  constructor(send      , repairs         , time        = clock) {
+    this.send = send; this.repairs = repairs; this.time = time;
+  }
 
-  /** A job failed: its alert waits for the turn that hands it to an agent. A newer failure of the
-   * same job replaces it. */
-  failed(jobId        , message         ) {
+  /** A job failed, and runs next in `nextRunIn` ms. Its alert waits for that run when it's a retry,
+   * else for the turn that hands it to an agent, where the gateway has one, else goes now. A newer
+   * failure of the same job replaces it. */
+  failed(jobId        , message         , nextRunIn         ) {
     const old = this.held.get(jobId);
     if (old) this.time.cancel(old.timer);
-    this.held.set(jobId, { message, timer: this.wait(jobId, this.time.briefMs) });
+    const retries = old?.retries ?? 0;
+    if (nextRunIn !== undefined && nextRunIn <= this.time.retryMs && retries < RETRIES) {
+      this.held.set(jobId, { message, retries: retries + 1, timer: this.wait(jobId, Math.max(0, nextRunIn + this.time.runMs)) });
+    } else if (this.repairs) {
+      this.held.set(jobId, { message, timer: this.wait(jobId, this.time.briefMs) });
+    } else {
+      this.held.delete(jobId);
+      this.send(message);
+    }
+  }
+
+  /** The job ran again and worked, as OpenClaw counts it (`status: ok`), whether or not its result
+   * was delivered: its failure no longer needs telling, as OpenClaw's own alert doesn't. A failure an
+   * agent was handed waits for its turn. */
+  succeeded(jobId        ) {
+    const held = this.held.get(jobId);
+    if (!held || held.sessionKey) return;
+    this.time.cancel(held.timer);
+    this.held.delete(jobId);
   }
 
   /** The turn began in `sessionKey`: the alert waits for that chat's run to end. */
@@ -77,9 +115,9 @@ export class HeldFailures {
     this.send(held.message, replied ? sessionKey : undefined);
   }
 
-  /** Stopping: what's held goes now rather than never. */
-  close() {
-    for (const jobId of [...this.held.keys()]) this.release(jobId);
+  /** Stopping: what's held goes now rather than never; settles once it has. */
+  close()                   {
+    return Promise.all([...this.held.keys()].map((jobId) => this.release(jobId)));
   }
 
           wait(jobId        , ms        )        {
@@ -93,6 +131,6 @@ export class HeldFailures {
     if (!held) return;
     this.time.cancel(held.timer);
     this.held.delete(jobId);
-    this.send(held.message);
+    return this.send(held.message);
   }
 }

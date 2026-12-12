@@ -18,7 +18,7 @@ from .cron import CronDelivery, adapter as cron_adapter
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.15.1"
+VERSION = "0.15.2"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".

@@ -1,6 +1,6 @@
 {
   "name": "moonstone",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Sealed push notifications for Moonstone: routes alerts on your own gateway and encrypts them to your device.",
   "license": "MIT",
   "type": "module",
@@ -23,7 +23,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/linuz90/moonstone-plugin.git"
+    "url": "https://github.com/moonstone-org/moonstone-plugin.git"
   },
   "private": true
 }

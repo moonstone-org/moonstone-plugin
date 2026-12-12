@@ -19,6 +19,7 @@ The app is made for working with agents rather than for messaging people. A mess
 - Voice notes: hold the mic and talk, release to send, when the gateway transcribes audio.
 - The Action button [iPhone]: on an iPhone that has one, one press opens a new chat already recording. Control Center and the Lock Screen have the same controls [iPhone, iPad]. [Set it up](moonstone://guide/controls)
 - The share sheet [iPhone, iPad]: a link, a photo, a file or text from any app goes straight into a chat. [Set it up](moonstone://guide/share-sheet)
+- Home Screen widgets [iPhone, iPad]: Agents shows the faces of their agents, each a tap from its main chat, with a dot on any that has something new there. Chats lists their latest chats, each a tap away. Agents also fits the Lock Screen. [Set it up](moonstone://guide/widgets)
 - On the Mac, ⌘N starts a chat and ⌘K jumps to one, and a chat can have a window of its own.
 
 ## Following your work

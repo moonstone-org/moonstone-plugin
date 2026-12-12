@@ -21,7 +21,7 @@ import { registerFeedback } from "./feedback.ts";
 import { registerPermissions } from "./permissions.ts";
 import { registerBrowserPointer } from "./browser-pointer.ts";
 
-const VERSION = "0.13.1";
+const VERSION = "0.13.2";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -338,8 +338,9 @@ export default definePluginEntry({
         const request = message.kind === "approval" || message.kind === "question" ? requestId(message) : undefined;
         const waits = judged && (message.kind === "reply" || !!request) && !message.test && before.some((device) => device.gatewayDevice);
         const present = waits ? await presence().catch(() => undefined) : undefined;
-        // Stopped, answered or lapsed while presence was read: nothing goes out.
-        if (run !== generation) return;
+        // Stopped, answered or lapsed while presence was read: nothing goes out. A failed task still
+        // goes: a stop releases those held (failures.ts), and a lost failure costs more than one too many.
+        if (run !== generation && message.kind !== "task-failed") return;
         if (request && (settled.has(request) || lapsed(expiresAtMs))) return;
         // Read after the wait: a device removed or changed meanwhile goes as it is now.
         const registered = devices.list();
@@ -425,14 +426,15 @@ export default definePluginEntry({
       respond(true, { status });
     }, { scope: "operator.write" });
 
-    // From 2026.11.10 a failure goes to the agent of the chat the job was made in first: failures.ts.
-    const failures = new HeldFailures((message, toldIn) => send(message, { toldIn }));
-    const holdsFailures = repairsFailures(api.runtime?.version);
+    // A failure waits for OpenClaw's retry, and from 2026.11.10 for the agent of the chat the job
+    // was made in: failures.ts.
+    const failures = new HeldFailures((message, toldIn) => send(message, { toldIn }), repairsFailures(api.runtime?.version));
     api.on("cron_changed", (event) => {
       // Its chat may have moved: read again on its next alert.
       if (event.action === "updated" || event.action === "removed") jobChats.delete(event.jobId);
+      if (event.action === "finished" && event.status === "ok" && event.jobId) failures.succeeded(event.jobId);
       const message = failedJobMessage(event);
-      if (message && holdsFailures && event.jobId) failures.failed(event.jobId, message);
+      if (message && event.jobId) failures.failed(event.jobId, message, typeof event.nextRunAtMs === "number" ? event.nextRunAtMs - Date.now() : undefined);
       else send(message);
     });
     // A helper's start and end, named by the chat that spawned it: that chat's row keeps working
@@ -570,7 +572,8 @@ export default definePluginEntry({
         stopAll = [offEvents, offPosts, () => approvals.stop(), () => questions.stop()];
       },
       stop() {
-        failures.close();
+        // What's held goes out before the stop ends: the gateway may exit right after.
+        const flushed = failures.close();
         // Its releases go out on sockets of their own, so they don't need the gateway; the
         // stop waits for them (`stopped`, below, is set synchronously).
         const released = pointer.close();
@@ -584,7 +587,7 @@ export default definePluginEntry({
         for (const timer of waiting.values()) clearTimeout(timer);
         waiting.clear();
         activities.close();
-        return released;
+        return Promise.all([released, flushed]).then(([value]) => value);
       },
     });
   },
