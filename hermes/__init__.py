@@ -18,7 +18,7 @@ from .cron import CronDelivery, adapter as cron_adapter
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.15.2"
+VERSION = "0.16.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -35,7 +35,12 @@ MESSAGING_PLATFORMS = frozenset((
 # and the app's own seed for the chats it makes says the same.
 PLATFORM_HINT = (
     "You are chatting with the person in Moonstone, a native iPhone, iPad and Mac app. Markdown supports tables, "
-    "task lists, code, Mermaid diagrams, and math in \\(...\\) or $$...$$. Deliver files by writing "
+    "task lists, code, Mermaid diagrams, and math in \\(...\\) or $$...$$. "
+    'Moonstone renders interactive HTML inline. Write a self-contained HTML file, then put ::preview{file="/absolute/path.html"} '
+    "on its own line outside code, using the file's actual path. Inline scripts run offline. "
+    'Fit the chat width and use CSS variables --foreground, --muted-foreground, '
+    '--accent, --border and --card. A button with data-hermes-send="prompt" sends a visible message when tapped. '
+    "Deliver files by writing "
     "MEDIA:/absolute/path/to/file on a line of its own, any file type: pictures and videos show in the chat, "
     "everything else becomes a file the person can open, save and share. A file sent this way reaches them "
     "here, so no other channel is needed. When you need an API key or another secret from the person, write "
@@ -421,6 +426,7 @@ def register(ctx):
     # on_session_start has no native turn ID in Hermes. pre_llm_call does, before the model runs.
     notifications.cron = CronDelivery(home, notifications.route)
     ctx.register_hook("pre_tool_call", notifications.cron.before_tool)
+    ctx.register_hook("post_tool_call", notifications.cron.after_tool)
     ctx.register_hook("pre_tool_call", notifications.tool_started)
     guide.register(ctx, VERSION)
     feedback.register(ctx)

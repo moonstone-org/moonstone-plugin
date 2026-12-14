@@ -6,7 +6,7 @@ if __package__:
     from . import test_notifications  # noqa: F401
 else:
     import test_notifications  # noqa: F401
-from moonstone_test_plugin import guide
+from moonstone_test_plugin import PLATFORM_HINT, guide
 
 
 class Context:
@@ -27,6 +27,13 @@ class GuideTest(unittest.TestCase):
         self.assertTrue(text.startswith("# Moonstone, for agents"))
         self.assertIn('## How this guide works', text)
         self.assertIn("Moonstone Plugin 9.9.9", text)
+
+    def test_hermes_agents_get_the_inline_preview_format_in_both_entry_points(self):
+        for instructions in (PLATFORM_HINT, guide.answer("9.9.9")()):
+            self.assertIn('::preview{file="', instructions)
+            self.assertIn('outside code', instructions)
+            self.assertIn('actual path', instructions)
+            self.assertIn('data-hermes-send', instructions)
 
     def test_ships_the_same_guide_as_the_openclaw_plugin(self):
         here = Path(guide.__file__).parent

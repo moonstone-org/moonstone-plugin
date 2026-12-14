@@ -1,7 +1,7 @@
 """Cron delivery into the profile's chats as Moonstone shows them (Hermes issue #83904 and app issues #206 and #657)."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import logging
 from pathlib import Path
@@ -92,9 +92,28 @@ class _Sessions:
         # Hermes 0.23 reports a locked store as StoreContention rather than SQLite's own error.
         self.contention = (StoreContention, sqlite3.OperationalError)
 
-    def source(self, session):
+    def is_moonstone(self, session):
+        """A chat Moonstone made: stored with source `moonstone`, or, where the gateway Webapp stores
+        every chat its clients start as `local` (Hermes 1.0), one whose creation request named the
+        client `moonstone`, which its creation receipt keeps for the chat's whole lineage."""
         row = self.store.sessions.list_row(session)
-        return row.source if row is not None else None
+        if row is None:
+            return False
+        if row.source == 'moonstone':
+            return True
+        try:
+            bindings = self.store.bindings
+            owner = bindings.lineage_owner(session)
+            if not bindings.binding_marks(owner).policy:
+                return False
+            receipt = bindings.receipt(owner)
+            policy = receipt['policy'] if isinstance(receipt, dict) else getattr(receipt, 'policy', None)
+            client = json.loads((policy or {}).get('request_json') or '{}').get('client')
+        except Exception:
+            # A receipt Hermes can't read (`storage_unavailable` for an undecodable one) names no
+            # client; it mustn't refuse a create or stop the repair of every other job.
+            return False
+        return isinstance(client, dict) and client.get('name') == 'moonstone'
 
     def listed(self, session):
         row = self.store.sessions.list_row(session)
@@ -125,9 +144,10 @@ class _LegacySessions:
         self.db, self.busy = db, (SessionTurnLeaseLostError, CompressionSessionClosedError)
         self.contention = (sqlite3.OperationalError,)
 
-    def source(self, session):
+    def is_moonstone(self, session):
+        """A chat Moonstone made, which this store marks by source alone."""
         row = self.db.get_session_list_row(session)
-        return row.get('source') if row is not None else None
+        return row is not None and row.get('source') == 'moonstone'
 
     def listed(self, session):
         row = self.db.get_session_list_row(session)
@@ -182,7 +202,13 @@ class CronDelivery:
         self.notify = notify
         self.stopping = threading.Event()
         self.wake = threading.Event()
-        self.repaired, self.first_pass = False, threading.Event()
+        # A job saved without the agent's cron tool (`hermes cron create` in the terminal, a script
+        # through `execute_code`, the dashboard) passes no hook, so the repair runs every minute, and
+        # at once after a tool that can run one.
+        self.sweep, self.first_pass = threading.Event(), threading.Event()
+        # The chats a job names that are Moonstone's, which stays so for a chat id. A no is asked
+        # again on the next pass: the chat may not exist yet, or its receipt may have been unreadable.
+        self.known = set()
         self.worker = threading.Thread(target=self._work, name='moonstone-cron', daemon=True)
         self.worker.start()
         # Let the first job repair land before Hermes's scheduler can claim a due job on the broken
@@ -222,6 +248,11 @@ class CronDelivery:
                                                   'so it was not saved. Try again in a moment.'}
         if changes:
             return {'action': 'modify', 'args': changes}
+
+    def after_tool(self, tool_name='', **_):
+        if tool_name in ('terminal', 'execute_code'):
+            self.sweep.set()
+            self.wake.set()
 
     def _route(self, action, key, value):
         """*key*'s value routed into Moonstone, or None to leave it as requested."""
@@ -264,17 +295,19 @@ class CronDelivery:
 
     def _is_moonstone(self, session):
         with _sessions(self.home) as state:
-            return state.source(session) == 'moonstone'
+            return state.is_moonstone(session)
 
     def _is_chat(self, session):
         with _sessions(self.home) as state:
             return state.listed(session)
 
     def repair_jobs(self):
-        """Point this profile's jobs saved before the hook routed them (0.4.8) at `moonstone:<chat>`:
-        one made in a Moonstone chat's gateway-run turn, or told `local:<chat>`, names the chat through
-        Hermes's `local:` lane and never delivers. Only legs naming a Moonstone chat of this profile change.
-        False when the pass must run again: an edit since the first read named a chat not looked up."""
+        """Point this profile's jobs at `moonstone:<chat>` where the hook never saw them: saved before it
+        routed them (0.4.8), or without the agent's cron tool. One made in a Moonstone chat's gateway-run
+        turn, or told `local:<chat>`, names the chat through Hermes's `local:` lane, which never delivers
+        there, and which an agent run's preflight refuses outright (`[blocked_config] delivery platform
+        'local' is not a known cron delivery target`). Only legs naming a Moonstone chat of this profile
+        change. False when an edit since the first read named a chat not looked up."""
         try:
             from cron import jobs
             pinned, lock, load, save = jobs.use_cron_store, jobs._jobs_lock, jobs.load_jobs, jobs.save_jobs
@@ -284,12 +317,18 @@ class CronDelivery:
         with pinned(self.home):
             if not any(_names_local(job) for job in load()):
                 return True  # The usual case, without opening the session store.
-            known = {}
-            with _sessions(self.home) as state:
+            known = dict.fromkeys(self.known, True)
+            with ExitStack() as opened:
+                state = None
 
                 def look_up(chat):
+                    nonlocal state
                     if chat not in known:
-                        known[chat] = state.source(chat) == 'moonstone'
+                        # Opened only for a chat not known to be Moonstone's.
+                        state = state or opened.enter_context(_sessions(self.home))
+                        known[chat] = state.is_moonstone(chat)
+                        if known[chat]:
+                            self.known.add(chat)
                     return known[chat]
 
                 # Look the chats up first, so Hermes's job lock is never held across store reads.
@@ -331,10 +370,12 @@ class CronDelivery:
     def _repairs(job, is_moonstone):
         origin = job.get('origin') if isinstance(job.get('origin'), dict) else {}
         chat = str(origin.get('chat_id') or '').strip() if str(origin.get('platform') or '').strip().lower() == 'local' else ''
-        origin_chat = chat if chat and is_moonstone(chat) else None
+        deliveries = {key: _deliver_text(job.get(key)) for key in ('deliver', 'failure_deliver')}
+        # The stored origin is looked up only for a job that delivers there.
+        uses_origin = any(part.strip().lower() == 'origin' for value in deliveries.values() if value for part in value.split(','))
+        origin_chat = chat if chat and uses_origin and is_moonstone(chat) else None
         changes = {}
-        for key in ('deliver', 'failure_deliver'):
-            delivery = _deliver_text(job.get(key))
+        for key, delivery in deliveries.items():
             routed = _rerouted(delivery, origin_chat, is_moonstone) if delivery else None
             if routed:
                 changes[key] = routed
@@ -437,12 +478,14 @@ class CronDelivery:
                         self.notify('reply', target, title='Automation posted', body=self._preview(content)[:2048])
 
     def _work(self):
-        self.repaired = self._try_repair()
+        self._try_repair()
         self.first_pass.set()
-        retry_at = time.monotonic() + 60
+        sweep_at = time.monotonic() + 60
         while not self.stopping.is_set():
-            if not self.repaired and time.monotonic() >= retry_at:
-                self.repaired, retry_at = self._try_repair(), time.monotonic() + 60
+            if self.sweep.is_set() or time.monotonic() >= sweep_at:
+                self.sweep.clear()
+                self._try_repair()
+                sweep_at = time.monotonic() + 60
             self.wake.wait(1)
             self.wake.clear()
             if self.stopping.is_set():

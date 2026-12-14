@@ -131,6 +131,79 @@ async def check_terminal_reset(home, db, store, delivery, alerts):
         sessions.close_all_db_handles()
 
 
+async def check_webapp_chats(plugin, home, db, store, delivery):
+    """The gateway Webapp (Hermes 1.0) stores the chats Moonstone makes as `local`, named only by the
+    client label in their creation receipt. A `local:<chat>` leg naming one is refused by an agent
+    run's preflight, so it goes through this plugin's platform, at create time and in stored jobs."""
+    from cron import jobs
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_context import set_session_vars
+    from gateway.session_local import create_local_session
+    from gateway.session_contract import SessionActor
+    from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+
+    sessions = SessionStore(home / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(session_store=sessions, _session_db=sessions.persistence, adapters={}, _draining=False)
+    with patch.object(run, '_load_gateway_config', return_value={'platform_toolsets': {'cli': []}}):
+        authority = await initialize_session_authority(runner, profile_id='default', instance_id='cron-webapp')
+        actor = SessionActor('uid:1000', 'default', frozenset({'session:create'}), 'native')
+        app_chat = create_local_session(authority, actor, dict(request_id='moonstone-chat', source='gui', cwd=str(home), model='fixture',
+                                        toolsets=[], client={'name': 'moonstone', 'version': '0.31', 'kind': 'mobile'})).session_id
+        desktop_chat = create_local_session(authority, actor, dict(request_id='desktop-chat', source='gui', cwd=str(home),
+                                            model='fixture', toolsets=[])).session_id
+    assert db.get_session(app_chat)['source'] != 'moonstone', "only its client label says it is the app's"
+    # Asked from any turn, an explicit `local:<chat>` naming the app's chat goes through the plugin.
+    set_session_vars(source='', session_id='x', session_key='x', platform='', chat_id='', cron_session='')
+    for chat, expected in ((app_chat, 'moonstone:' + app_chat), (desktop_chat, 'local:' + desktop_chat)):
+        args = dict(action='create', prompt='Safe result', schedule='every 1h', deliver='local:' + chat)
+        changed = _dispatch_pre_tool_call_hooks('cronjob_manage', args, session_id='x')[1] or args
+        assert changed['deliver'] == expected, (chat, changed)
+    # One saved without the hook (`hermes cron create` in the terminal) is repaired by the next sweep.
+    made = jobs.create_job('Safe result', 'every 1h', deliver='local:' + app_chat)['id']
+    kept = jobs.create_job('Safe result', 'every 1h', deliver='local:' + desktop_chat)['id']
+    delivery.after_tool(tool_name='read_file')
+    assert not delivery.sweep.is_set(), 'only a tool that can save a job sweeps early'
+    delivery.after_tool(tool_name='terminal', args={}, result='')
+    assert delivery.sweep.is_set() and delivery.wake.is_set()
+    delivery.repair_jobs()
+    assert jobs.get_job(made)['deliver'] == 'moonstone:' + app_chat
+    assert jobs.get_job(kept)['deliver'] == 'local:' + desktop_chat
+    from cron.scheduler_preflight import _preflight_check_delivery
+    assert _preflight_check_delivery(jobs.get_job(made)) is None
+    # A chat known to be the app's is never looked up again; one that wasn't is, on every pass.
+    jobs.remove_job(kept)
+    again = jobs.create_job('Safe result', 'every 1h', deliver='local:' + app_chat)['id']
+    with patch.object(plugin.cron, '_sessions', side_effect=AssertionError('looked up a known chat again')):
+        assert delivery.repair_jobs()
+    assert jobs.get_job(again)['deliver'] == 'moonstone:' + app_chat
+    # A chat the app makes after a pass saw no such chat is repaired on the next one.
+    later = jobs.create_job('Safe result', 'every 1h', deliver='local:moonstone-later')['id']
+    delivery.repair_jobs()
+    assert jobs.get_job(later)['deliver'] == 'local:moonstone-later'
+    db.create_session('moonstone-later', source='moonstone')
+    delivery.repair_jobs()
+    assert jobs.get_job(later)['deliver'] == 'moonstone:moonstone-later'
+    # A receipt Hermes can't read names no client: it neither refuses a create nor stops the repair
+    # of another job, even one whose stored origin is that chat.
+    import sqlite3
+    with sqlite3.connect(home / 'state.db') as raw:
+        raw.execute("UPDATE state_meta SET value = '{' WHERE key = ?", ('gateway.local_policy.v1:' + desktop_chat,))
+    args = dict(action='create', prompt='Safe result', schedule='every 1h', deliver='local:' + desktop_chat)
+    block, changed = _dispatch_pre_tool_call_hooks('cronjob_manage', args, session_id='x')
+    assert block is None and (changed or args)['deliver'] == 'local:' + desktop_chat, (block, changed)
+    beside = jobs.create_job('Safe result', 'every 1h', deliver='local:' + app_chat + ',telegram:1',
+                             origin={'platform': 'local', 'chat_id': desktop_chat})['id']
+    delivery.known.clear()
+    assert delivery.repair_jobs()
+    assert jobs.get_job(beside)['deliver'] == f'moonstone:{app_chat},telegram:1'
+    for job_id in (made, again, later, beside):
+        jobs.remove_job(job_id)
+    sessions.close_all_db_handles()
+
+
 def probe():
     sys.path.insert(0, os.environ['MOONSTONE_HERMES_SOURCE'])
     with tempfile.TemporaryDirectory(prefix='moonstone-cron-') as folder:
@@ -391,6 +464,8 @@ def probe():
         assert posted['content'] == 'Check the basil' and posted['display_metadata']['moonstone_automation'] is True
         assert alerts[-1]['sessionKey'] == 'agent:default:terminal-session' and alerts[-1]['kind'] == 'reply'
         asyncio.run(check_terminal_reset(home, db, store, observer.cron, alerts))
+        if importlib.util.find_spec('gateway.session_client'):  # The client label, Hermes 0.23.5 on.
+            asyncio.run(check_webapp_chats(plugin, home, db, store, observer.cron))
         # Hermes's own sessions and missing ones must never get a note or push.
         for target in ('missing-session', 'cron-session', 'room-session', 'delegate-session'):
             assert asyncio.run(observer.cron.send(None, target, 'Wrong chat')).get('error')
