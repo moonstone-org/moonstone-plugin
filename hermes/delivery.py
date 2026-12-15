@@ -1,7 +1,6 @@
 """Private device file and bounded, off-hook forwarding. No Hermes or Moonstone imports."""
 
 import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -18,6 +17,27 @@ import urllib.request
 from cryptography.hazmat.primitives.asymmetric import ec
 from .seal import decode, encode, seal
 from .activity import NEWER_FIELDS, activities_registration
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl; msvcrt locks the same file for the same reason.
+    fcntl = None
+    import msvcrt
+
+
+def _flock(lock):
+    """Hold an exclusive lock on the open file until it closes: other processes wait their turn."""
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return
+    lock.seek(0)
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            time.sleep(0.05)
+
 
 LOG = logging.getLogger("moonstone.notifications")
 
@@ -129,9 +149,9 @@ class Devices:
     @contextlib.contextmanager
     def locked(self, file=None):
         # CLI registration and the gateway's worker are separate processes.
-        fd = os.open(str(file or self.file) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(str(file or self.file) + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "r+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _flock(lock)
             yield
 
     def next_seq(self):

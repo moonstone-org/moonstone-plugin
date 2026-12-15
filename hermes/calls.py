@@ -8,7 +8,6 @@ voice asked for. No Hermes imports at load: the dashboard route passes Hermes's 
 """
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +16,27 @@ import re
 import tempfile
 import time
 import uuid
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl; msvcrt locks the same file for the same reason.
+    fcntl = None
+    import msvcrt
+
+
+def _flock(lock):
+    """Hold an exclusive lock on the open file until it closes: other processes wait their turn."""
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return
+    lock.seek(0)
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            time.sleep(0.05)
+
 
 CHATGPT_MODEL = "gpt-realtime-2.1"
 CHATGPT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
@@ -236,9 +256,9 @@ class Records:
     @contextlib.contextmanager
     def _locked(self, file):
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(str(file) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(str(file) + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "r+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _flock(lock)
             yield
 
     def _read(self, file):

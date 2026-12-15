@@ -364,7 +364,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 full = full_registration(device)
                 self.assertEqual((await client.post(endpoint, json=full, headers=headers)).status, 200)
                 self.assertEqual(observer.devices.all(), [full])
-                self.assertEqual(observer.devices.file.stat().st_mode & 0o777, 0o600)
+                if os.name != "nt":  # Windows has no POSIX modes
+                    self.assertEqual(observer.devices.file.stat().st_mode & 0o777, 0o600)
                 observer.close()
                 self.assertEqual((await client.post(endpoint, json=device, headers=headers)).status, 503)
 
@@ -517,7 +518,8 @@ class DeliveryTests(unittest.TestCase):
         self.devices.sequence.write_text(str(first + 10_000_000), encoding="ascii")
         self.assertEqual(self.devices.next_seq(), first + 10_000_001)
         self.assertEqual(Devices(self.temp.name).next_seq(), first + 10_000_002)
-        self.assertEqual(self.devices.sequence.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # Windows has no POSIX modes
+            self.assertEqual(self.devices.sequence.stat().st_mode & 0o777, 0o600)
 
     def test_profiles_share_one_replay_sequence_even_in_the_same_millisecond(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -535,7 +537,8 @@ class DeliveryTests(unittest.TestCase):
         self.devices.change(device=newer)
         self.devices.change(remove=self.device)
         self.assertEqual(self.devices.all(), [newer])
-        self.assertEqual(self.devices.file.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # Windows has no POSIX modes
+            self.assertEqual(self.devices.file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(Devices(self.temp.name).all(), [newer])
         for bad in (dict(newer, forwarder="http://example.com/forward"),
                     dict(newer, forwarder="https://evil.example/v1/forward/test-device"),
@@ -552,7 +555,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sibling.deliveries()[self.device["id"]], first)
         sibling.note_delivery(self.device, {"seq": 99, "status": 502, "at": 2})
         self.assertEqual(self.devices.deliveries()[self.device["id"]], first)
-        self.assertEqual(self.devices.health.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # Windows has no POSIX modes
+            self.assertEqual(self.devices.health.stat().st_mode & 0o777, 0o600)
         newer = dict(self.device, token="replacement")
         self.devices.change(device=newer)
         sibling.note_delivery(self.device, {"seq": 101, "status": 502, "at": 3})
