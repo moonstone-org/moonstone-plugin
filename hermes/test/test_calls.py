@@ -163,8 +163,10 @@ class RecordsTest(unittest.TestCase):
         self.records.add(self.line("e1", session="../../escape"))
         [file] = [f for f in Path(self.home, "moonstone-calls").iterdir() if f.suffix == ".json"]
         self.assertNotIn("escape", file.name)
-        self.assertEqual(stat.S_IMODE(os.stat(file).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(file.parent).st_mode), 0o700)
+        if os.name != "nt":  # Windows has no POSIX modes
+            self.assertEqual(stat.S_IMODE(os.stat(file).st_mode), 0o600)
+        if os.name != "nt":  # Windows has no POSIX modes
+            self.assertEqual(stat.S_IMODE(os.stat(file.parent).st_mode), 0o700)
 
     def test_bad_input_is_refused(self):
         for value in ({"call": "c1", "row": 1}, {"session": "s1", "row": 1}, {"session": "s1", "call": "c1", "row": True},
