@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import struct
@@ -27,6 +28,51 @@ sys.modules[SPEC.name] = plugin
 SPEC.loader.exec_module(plugin)
 from moonstone_test_plugin.delivery import MAX_FOLLOWED, MAX_MUTED, MAX_REGISTRATION, Devices, Delivery, for_device, registration
 from moonstone_test_plugin.seal import encode, seal
+
+
+def next_sequence(home, ready, result):
+    devices = Devices(home)
+    ready.set()
+    result.put(devices.next_seq())
+
+
+class LockTests(unittest.TestCase):
+    def test_another_process_waits_for_the_registration_lock_before_advancing_the_sequence(self):
+        from moonstone_test_plugin.locking import locked
+        ctx = multiprocessing.get_context("spawn")
+        ready, result = ctx.Event(), ctx.Queue()
+        with tempfile.TemporaryDirectory() as home:
+            devices = Devices(home)
+            worker = ctx.Process(target=next_sequence, args=(home, ready, result))
+            try:
+                with locked(devices.file):
+                    worker.start()
+                    self.assertTrue(ready.wait(10))
+                    worker.join(0.25)
+                    self.assertTrue(worker.is_alive())
+                    devices.sequence.write_text("9000000000000", encoding="ascii")
+                self.assertEqual(result.get(timeout=10), 9000000000001)
+                worker.join(10)
+                self.assertEqual(worker.exitcode, 0)
+            finally:
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join()
+                worker.close()
+                result.close()
+
+    def test_a_symlink_cannot_redirect_a_registration_lock(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home, "missing")
+            try:
+                Path(home, "moonstone.json.lock").symlink_to(target)
+            except OSError as error:
+                if getattr(error, "winerror", None) == 1314:
+                    self.skipTest("Windows requires permission to create symlinks")
+                raise
+            with self.assertRaises(OSError):
+                Devices(home).all()
+            self.assertFalse(target.exists())
 
 
 def unbase(value):
@@ -172,7 +218,7 @@ class SealTests(unittest.TestCase):
         self.assertFalse({"body", "options"} & opened.keys())
 
     def test_shared_vector(self):
-        sample = json.loads((ROOT.parent / "test-vectors/hermes.json").read_text())
+        sample = json.loads((ROOT.parent / "test-vectors/hermes.json").read_text(encoding="utf-8"))
         private = ec.derive_private_key(int.from_bytes(unbase(sample["privateKey"]), "big"), ec.SECP256R1())
         self.assertEqual(open_record(unbase(sample["sealed"]), private, unbase(sample["auth"])), sample["plaintext"])
         public = private.public_key().public_bytes(serialization.Encoding.X962,
@@ -197,6 +243,26 @@ class RoutingTests(unittest.TestCase):
                 else:
                     self.assertEqual(alert["kind"], "refresh")
                     self.assertNotIn("body", alert)
+
+    def test_followed_desktop_chat_alerts_only_for_the_turn_from_moonstone(self):
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", return_value=None):
+            ctx = SimpleNamespace(profile_name="default", current_cron_execution=lambda: None)
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+            for turn, sender in enumerate((None, "moonstone", "hermes-desktop", None)):
+                with self.subTest(sender=sender, turn=turn):
+                    ctx.turn_client = lambda: {"name": sender} if sender else None
+                    observer.capture(session_id="local-chat", turn_id=turn, assistant_response="Pear", platform="desktop")
+                    observer.ended(session_id="local-chat", turn_id=turn, completed=True, platform="desktop")
+                    alert = submit.call_args.args[0]
+                    if sender == "moonstone":
+                        self.assertEqual((alert["kind"], alert.get("body")), ("reply", "Pear"))
+                        muted = for_device(alert, {"muted": {"agent:default:local-chat": 0}})
+                        self.assertEqual(muted["kind"], "refresh")
+                        self.assertNotIn("body", muted)
+                    else:
+                        self.assertEqual(alert["kind"], "refresh")
+                        self.assertNotIn("body", alert)
 
     def test_human_requests_use_the_hook_platform(self):
         with patch.object(plugin, "Delivery") as delivery:
@@ -351,6 +417,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 result = (await (await client.get("/v1/moonstone/status", headers=headers)).json())
                 self.assertEqual(result["liveActivities"], 2)
                 self.assertEqual(result["channelRequests"], 1)
+                self.assertEqual(result["routineInbox"], 1)
                 self.assertEqual((await client.post(endpoint, json={"v": 9}, headers=headers)).status, 400)
                 self.assertEqual((await client.post(endpoint, data=b"x" * (MAX_REGISTRATION + 1), headers=headers)).status, 413)
                 raw = json.dumps(device).encode()
@@ -364,7 +431,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 full = full_registration(device)
                 self.assertEqual((await client.post(endpoint, json=full, headers=headers)).status, 200)
                 self.assertEqual(observer.devices.all(), [full])
-                self.assertEqual(observer.devices.file.stat().st_mode & 0o777, 0o600)
+                if os.name != "nt":
+                    self.assertEqual(observer.devices.file.stat().st_mode & 0o777, 0o600)
                 observer.close()
                 self.assertEqual((await client.post(endpoint, json=device, headers=headers)).status, 503)
 
@@ -400,6 +468,12 @@ class DashboardRegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.post("/devices", json={"v": 99})).status_code, 400)
                     self.assertEqual((await client.delete("/devices/" + device["id"])).status_code, 200)
                     self.assertEqual(service.devices.all(), [])
+                    # The dashboard loads calls by path outside the plugin package.
+                    with patch.object(api, "hermes_home", return_value=home):
+                        value = {"session": "s1", "call": "c1", "row": 42}
+                        self.assertEqual((await client.post("/calls/record", json=value)).json(), {"added": True})
+                        record = (await client.get("/calls/record?session=s1")).json()
+                        self.assertEqual(record["consults"], [{"call": "c1", "row": 42}])
             service.close()
 
 
@@ -517,7 +591,8 @@ class DeliveryTests(unittest.TestCase):
         self.devices.sequence.write_text(str(first + 10_000_000), encoding="ascii")
         self.assertEqual(self.devices.next_seq(), first + 10_000_001)
         self.assertEqual(Devices(self.temp.name).next_seq(), first + 10_000_002)
-        self.assertEqual(self.devices.sequence.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.devices.sequence.stat().st_mode & 0o777, 0o600)
 
     def test_profiles_share_one_replay_sequence_even_in_the_same_millisecond(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -535,7 +610,8 @@ class DeliveryTests(unittest.TestCase):
         self.devices.change(device=newer)
         self.devices.change(remove=self.device)
         self.assertEqual(self.devices.all(), [newer])
-        self.assertEqual(self.devices.file.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.devices.file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(Devices(self.temp.name).all(), [newer])
         for bad in (dict(newer, forwarder="http://example.com/forward"),
                     dict(newer, forwarder="https://evil.example/v1/forward/test-device"),
@@ -552,7 +628,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sibling.deliveries()[self.device["id"]], first)
         sibling.note_delivery(self.device, {"seq": 99, "status": 502, "at": 2})
         self.assertEqual(self.devices.deliveries()[self.device["id"]], first)
-        self.assertEqual(self.devices.health.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.devices.health.stat().st_mode & 0o777, 0o600)
         newer = dict(self.device, token="replacement")
         self.devices.change(device=newer)
         sibling.note_delivery(self.device, {"seq": 101, "status": 502, "at": 3})
@@ -581,10 +658,10 @@ class DeliveryTests(unittest.TestCase):
     def test_one_unreadable_registration_leaves_the_others_reachable(self):
         other = dict(self.device, id="other-device", forwarder=self.device["forwarder"].replace("test-device", "other-device"))
         self.devices.change(device=other)
-        stored = json.loads(self.devices.file.read_text())
+        stored = json.loads(self.devices.file.read_text(encoding="utf-8"))
         stored[1]["activities"] = [{"trackingID": "7b34eddb-598a-41e0-946e-fd7d0090a124", "sessionKey": "agent:default:x",
                                     "mode": "long", "backgrounded": True, "eligible": False, "fromANewerPlugin": 1}]
-        self.devices.file.write_text(json.dumps(stored))
+        self.devices.file.write_text(json.dumps(stored), encoding="utf-8")
         self.assertEqual(self.devices.all(), [self.device])
         before = len(self.received)
         self.delivery.submit(self.alert)

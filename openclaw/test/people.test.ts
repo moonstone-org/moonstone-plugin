@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { createECDH, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { DeviceFile, forwarderOrigin, maxChats, parseDevice } from "../devices.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { quietingDevices, belongs, chatLineage, chatPerson, cronJob, inChat, inJob, inUseElsewhere, isShared, jobChat, judgeAgainst, namesJob, reaches, SHARED_OWNER, takesParent, type Message } from "../route.ts";
+import { quietingDevices, approvalMessage, belongs, chatLineage, chatPerson, cronJob, forDevice, hostKey, inChat, inJob, inUseElsewhere, isChat, isShared, jobChat, judgeAgainst, namesJob, reaches, replyMessage, SHARED_OWNER, takesParent, type Message } from "../route.ts";
 
 const uuid = "1b2c3d4e-aaaa-4bbb-8ccc-ddddeeeeffff";
 const mine = "3fa29c1e", theirs = "0badf00d";
@@ -26,6 +26,41 @@ test("a chat names its person by its key, and a chat from before people names no
   assert.equal(chatPerson(`agent:juno:dashboard:${uuid}`), undefined);
   assert.equal(chatPerson("agent:juno:main"), undefined);
   assert.equal(chatPerson("agent:juno:telegram:direct:42"), undefined);
+});
+
+// The app reads the same cases (Tests/), and so does the relay.
+type KeyCase = { key: string; chat: boolean; person: string | null; host: string | null; main: boolean };
+const keyCases = JSON.parse(readFileSync(new URL("../../test-vectors/session-keys.json", import.meta.url), "utf8")) as KeyCase[];
+
+test("session keys: which are chats, whose, and which chat a guest speaks in", () => {
+  for (const { key, chat, person, host } of keyCases) {
+    assert.equal(isChat(key), chat, key);
+    assert.equal(chatPerson(key) ?? null, person, key);
+    assert.equal(hostKey(key) ?? null, host, key);
+    const reply = replyMessage({ sessionKey: key, data: { phase: "end", terminalReply: { disposition: "visible", text: "Done." } } });
+    assert.equal(reply?.kind === "reply", chat, `${key} alerts as a reply`);
+  }
+});
+
+test("a person's main chat, and a guest's session in it, reach only that person", () => {
+  const alice = { people: [mine] }, bob = { people: [theirs] };
+  const shared = isShared([alice, bob]);
+  const main = `agent:juno:moonstone-main-${mine}`;
+  for (const key of [main, `agent:atlas:moonstone-main-${mine}-guest-of-juno`]) {
+    assert.equal(takesParent(key), false, key);
+    const approval = approvalMessage("exec.approval.requested", { id: "a1", request: { command: "ls", sessionKey: key, agentId: "juno" } })!;
+    assert.deepEqual(belongs(approval), { chat: main }, key);
+    assert.equal(reaches(alice, { chat: [main] }, shared), true, key);
+    assert.equal(reaches(bob, { chat: [main] }, shared), false, key);
+  }
+  // A guest's reply is muted with the chat it speaks in, and only that chat's mute quiets it.
+  const guestReply: Message = { v: 2, kind: "reply", body: "Hi", sessionKey: `agent:atlas:moonstone-main-${mine}-guest-of-juno`, agentId: "atlas" };
+  assert.equal(forDevice(guestReply, { [main]: 0 }).kind, "refresh");
+  assert.equal(forDevice(guestReply, { [`agent:juno:moonstone-main-${theirs}`]: 0 }).kind, "reply");
+  // A key that only looks like one is no chat: its parents decide whose it is.
+  const lookalike = `agent:juno:moonstone-main-${mine}:telegram:direct:42`;
+  assert.equal(takesParent(lookalike), true);
+  assert.deepEqual(belongs(approvalMessage("exec.approval.requested", { id: "a2", request: { command: "ls", sessionKey: lookalike } })!), { session: lookalike });
 });
 
 test("a device sorting by person gets its own chats, ones it joined, and nobody else's", () => {

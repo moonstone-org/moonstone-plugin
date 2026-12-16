@@ -1,7 +1,5 @@
 """Private device file and bounded, off-hook forwarding. No Hermes or Moonstone imports."""
 
-import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -16,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from .locking import locked
 from .seal import decode, encode, seal
 from .activity import NEWER_FIELDS, activities_registration
 
@@ -107,10 +106,13 @@ def registration(value):
     followed = followed_registration(value.get("followed"))
     if "otherChannels" in value and type(value["otherChannels"]) is not bool:
         raise ValueError("Expected other channels preference")
+    if "inbox" in value and type(value["inbox"]) is not bool:
+        raise ValueError("Expected inbox preference")
     return {**{key: value[key] for key in ("v", "id", "name", "forwarder", "token", "p256dh", "auth", "text")},
             **({"activities": activities} if activities else {}), **({"muted": muted} if muted else {}),
             **({"otherChannels": value["otherChannels"]} if "otherChannels" in value else {}),
-            **({"followed": followed} if followed else {})}
+            **({"followed": followed} if followed else {}),
+            **({"inbox": value["inbox"]} if "inbox" in value else {})}
 
 
 def same(a, b):
@@ -126,19 +128,11 @@ class Devices:
         self.sequence = Path(sequence_home or home) / "moonstone.sequence"
         self.health = Path(home) / "moonstone.deliveries"
 
-    @contextlib.contextmanager
-    def locked(self, file=None):
-        # CLI registration and the gateway's worker are separate processes.
-        fd = os.open(str(file or self.file) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "r+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
-
     def next_seq(self):
         """The number sealed into every message: a device opens each number once and never one far
         behind the newest, so nobody who keeps a sealed body can show it again. It runs on the clock
         so a lost file costs nothing, and on the file so a clock set back can't repeat a number."""
-        with self.locked(self.sequence.parent / "moonstone.json"):
+        with locked(self.sequence.parent / "moonstone.json"):
             try:
                 last = int(self.sequence.read_text(encoding="ascii"))
             except (OSError, ValueError):
@@ -173,7 +167,7 @@ class Devices:
         return devices
 
     def all(self):
-        with self.locked():
+        with locked(self.file):
             return self._devices()
 
     def _deliveries(self):
@@ -185,12 +179,12 @@ class Devices:
 
     def deliveries(self):
         # Dashboard sibling-profile routes run in a plugin host, apart from the turn's worker.
-        with self.locked():
+        with locked(self.file):
             ids = {d["id"] for d in self._devices()}
             return {key: value for key, value in self._deliveries().items() if key in ids}
 
     def note_delivery(self, device, value):
-        with self.locked():
+        with locked(self.file):
             records = self._devices()
             if not any(same(device, d) for d in records):
                 return  # A late answer belongs to a removed or replaced registration.
@@ -212,7 +206,7 @@ class Devices:
                 os.unlink(temp)
 
     def change(self, device=None, remove=None):
-        with self.locked():
+        with locked(self.file):
             records = self._devices()
             if device is not None:
                 device = registration(device)
@@ -230,7 +224,7 @@ class Devices:
                     json.dump(records, out, ensure_ascii=False, separators=(",", ":"))
                     out.flush()
                     os.fsync(out.fileno())
-                os.replace(temp, self.file)  # mkstemp is always 0600.
+                os.replace(temp, self.file)  # mkstemp creates a 0600 file on POSIX.
             finally:
                 if os.path.exists(temp):
                     os.unlink(temp)
@@ -258,6 +252,15 @@ class Delivery:
             return
         try:
             self.pending.put_nowait(alert)
+        except queue.Full:
+            LOG.warning("Moonstone push queue full; dropped notification")
+
+    def submit_to(self, device, alert):
+        """Queue an already-claimed alert for one specific device (e.g. an Inbox result)."""
+        if self.stopping.is_set():
+            return
+        try:
+            self.pending.put_nowait(("device", device, alert))
         except queue.Full:
             LOG.warning("Moonstone push queue full; dropped notification")
 
@@ -313,6 +316,20 @@ class Delivery:
                 continue
             try:
                 if isinstance(alert, tuple):
+                    if alert[0] == "device":
+                        _, device, single = alert
+                        current = next(
+                            (d for d in self.devices.all() if same(d, device) and d.get("inbox") is True),
+                            None,
+                        )
+                        if current is not None:
+                            try:
+                                outgoing = for_device(single, current)
+                                if outgoing is not None:
+                                    self.send(current, outgoing)
+                            except Exception:
+                                LOG.warning("Moonstone push failed")  # Exception text can contain secrets.
+                        continue
                     device, event, step_only = alert
                     try:
                         self._activity_post(device, event, step_only)

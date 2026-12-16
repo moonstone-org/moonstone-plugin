@@ -82,7 +82,7 @@ class ActivityTests(unittest.TestCase):
 
     def test_step_kinds_match_the_shared_vectors(self):
         vectors = Path(__file__).resolve().parents[2] / "test-vectors" / "step-kinds.json"
-        for name, kind in json.loads(vectors.read_text())["cases"].items():
+        for name, kind in json.loads(vectors.read_text(encoding="utf-8"))["cases"].items():
             with self.subTest(name=name):
                 self.assertEqual(step_kind(name), kind)
 

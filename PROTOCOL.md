@@ -31,7 +31,7 @@ The app gives the plugin one JSON object per device:
 
 Registering an `id` again replaces that device. A device can get every approval and question, so on OpenClaw registering or removing one takes `operator.approvals` and `operator.questions`, or `operator.admin`.
 
-A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
+A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, `inbox` when status advertises `routineInbox: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
 
 The forwarder hands out the `id`, so a device refuses one it has already seen: it would otherwise overwrite another gateway's key.
 
@@ -43,7 +43,7 @@ The plaintext is UTF-8 JSON:
 {
   "v": 2,
   "seq": 1794006306974,
-  "kind": "reply | approval | question | task-failed | refresh",
+  "kind": "reply | approval | question | task-failed | inbox | refresh",
   "title": "optional",
   "body": "optional",
   "sessionKey": "agent:<agent>:<rest>",
@@ -51,7 +51,7 @@ The plaintext is UTF-8 JSON:
   "approvalId": "for an approval",
   "questionId": "for a question",
   "options": ["for a question, its choices in the card's order"],
-  "jobId": "for a failed job",
+  "jobId": "for a failed job or Routine Inbox result",
   "truncated": "true when body was shortened, or on feedback the person sends only from its card",
   "test": "for a test alert, the nonce the device asked with",
   "chosen": "true on a reply the plugin judged by which device is in use (In use elsewhere)"
@@ -136,17 +136,18 @@ Resolve via `plugin.approval.resolve`. An `allow-always` decision also asks the 
 
 A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 
-- On OpenClaw, a reply in an app topic (`rest` starts `moonstone-app-`, `ios-native-` or `dashboard:`) is an alert. `moonstone-app-` marks the chats the app starts; chats from before it and main chats keep `ios-native-`. On Hermes, the stored session source must be `moonstone` (the hooks expose it as `platform`); legacy `ios-native-` ids also alert. Hermes's `dashboard:` prefix alone no longer means a Moonstone chat.
+- On OpenClaw, replies alert in ordinary chats (`moonstone-app-`), personal main chats (`moonstone-main-<id>` from 0.14.0), older chats (`ios-native-`), chats an agent opens (`dashboard:`) and their guest sessions. See `test-vectors/session-keys.json` for the shared examples. On Hermes, a `moonstone` platform or creator and legacy `ios-native-` IDs alert. In a Desktop chat created elsewhere, Hermes plugin 0.17.0 also alerts when `ctx.turn_client()` identifies Moonstone as the sender of this turn. Other turns in that chat refresh silently. A `dashboard:` prefix alone does not identify a Moonstone chat.
 - A reply in `main`, or where `rest` ends `:heartbeat` or starts `cron:` or `subagent:`, sends nothing.
 - On OpenClaw, an automation's post (a message committed with `openclawAutomation`) counts as a reply in the chat it was posted to, by these same rules, once per message. A job that runs inside the chat alerts with its run's end instead: from OpenClaw 2026.11.10 the copy of its result that follows sends nothing, unless the run ended without a reply.
 - A reply anywhere else is a `refresh`, so a device following that session can read it in the background.
 - A pending approval or question can alert from any session under [Requests from other channels](#requests-from-other-channels).
 - A failed scheduled task alerts, with `jobId`. When the job runs again within 5 minutes, as OpenClaw's retry after an overloaded model or a dropped connection does, the alert waits for that run, up to 15 minutes past its time: one that works drops it, delivered or not, and a fourth failure in a row alerts however soon the job runs again (or, from 2026.11.10, waits for the agent's turn as below). A failure already handed to an agent waits for its turn alone. From OpenClaw 2026.11.10, a job an agent made in a chat gets a turn there when it fails, asking its agent to look into it, and the agent's reply is the alert: the failed task waits for that turn (up to 90 s for it to start, 15 minutes for it to end) and goes only to the devices that reply doesn't alert, because the agent stayed silent, the turn never came, the chat isn't their person's, or the chat is muted there.
+- On Hermes from plugin version 0.18.0 (`routineInbox: 1` in status), each newly filed unread Routine Inbox result sends an `inbox` alert once per device (`sessionKey`, `agentId`, `jobId`, plus `title` and `body` when `text: true`) only to devices registered with `inbox: true`. Existing Inbox results are seeded on first start without alerting, already-read or continued items do not alert even if marked unread later, and failed executions whose `task-failed` alert already went out do not send a second `inbox` alert.
 - On OpenClaw, a device naming its person gets only what that person is in: [People](#people).
 
 ## People
 
-On OpenClaw from plugin version 0.12.0. Every device paired with a setup code connects as the gateway's one shared Owner (profile `gateway-owner`), so the gateway can't tell two people apart. The app does: each person has an id their iCloud keeps, eight lowercase hex digits, and every chat the app starts carries it in its key, `agent:<agent>:moonstone-app-<id>-<uuid>`, as a person's main chat does, `agent:<agent>:ios-native-main-<id>`. A key with no id after the marker (`moonstone-app-<uuid>`, any other `ios-native-` chat, `ios-native-main`), a `dashboard:` chat and every other session name nobody. A guest's session counts as its host chat's.
+On OpenClaw from plugin version 0.12.0. Every device paired with a setup code connects as the gateway's one shared Owner (profile `gateway-owner`), so the gateway can't tell two people apart. The app does: each person has an id their iCloud keeps, eight lowercase hex digits, and every chat the app starts carries it in its key, `agent:<agent>:moonstone-app-<id>-<uuid>`, as a person's main chat does. Version 0.14.0 recognises both `agent:<agent>:moonstone-main-<id>` and `agent:<agent>:ios-native-main-<id>`. Both name the same person. A new main key accepts only the eight lowercase hex digits and an optional single guest suffix. A key with no id after the marker (`moonstone-app-<uuid>`, any other `ios-native-` chat, `ios-native-main`), a `dashboard:` chat and every other session name nobody. A guest's session counts as its host chat's.
 
 A device names its person with three fields, all or none, whenever its app knows the person, alone on the gateway or not:
 
@@ -171,7 +172,7 @@ A device that names no person, and one whose registering connection the gateway 
 
 Plugin version 0.4.6 advertises `mutes: 1` in status. The registration optionally adds `muted`, the chats this device muted: each chat's session key to when its mute ends, in milliseconds since 1970, or `0` for until the person unmutes it. At most 256 chats; omitting it, null or an empty object mutes none. A device sends it only to a plugin that advertises `mutes`, so an older plugin never sees a registration it might refuse.
 
-A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` starts `moonstone-app-`, `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
+A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` is a personal main key after the agent or starts with `moonstone-app-`, `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
 
 ## Requests from other channels
 

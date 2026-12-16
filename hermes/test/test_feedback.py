@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import unittest
 import urllib.parse
 from unittest.mock import patch
@@ -60,7 +61,7 @@ class FeedbackTest(unittest.TestCase):
         self.assertNotRegex(feedback.send_feedback_link({**feedback.parse_draft(DRAFT), "details": "It stopped (after 12 s) :)"}), r"[()]")
 
     def test_the_same_limits_as_the_openclaw_plugin(self):
-        source = (feedback.__file__.rsplit("/", 2)[0] + "/openclaw/feedback.ts")
+        source = Path(feedback.__file__).resolve().parents[1] / "openclaw" / "feedback.ts"
         with open(source, encoding="utf-8") as file:
             self.assertIn("export const feedbackLimits = { title: 80, details: 400 };", file.read())
 

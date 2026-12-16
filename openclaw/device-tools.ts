@@ -138,7 +138,7 @@ const definitions: Definition[] = [
   },
   {
     suffix: "chats_update", command: "moonstone.chats.update",
-    description: f => `Archives, unarchives, snoozes, wakes or renames chats in the user's Moonstone chat list, by the keys the chats tool lists. Use it when the user asks you to tidy or change their chat list. The user confirms each call on their ${f}, so put every chat for one action in one call. Chats an automation posts into aren't archived: the user does that in Moonstone. Reaches the user's ${f} through the Moonstone app, only while it's open.`,
+    description: f => `Archives, unarchives, snoozes, wakes or renames chats in the user's Moonstone chat list, by the keys the chats tool lists. Use it when the user asks you to tidy or change their chat list. Rename one chat at a time. For other actions the user confirms each call on their ${f}, so group chats by action. Chats an automation posts into aren't archived: the user does that in Moonstone. Reaches the user's ${f} through the Moonstone app, only while it's open.`,
     parameters: object({
       action: { type: "string", enum: ["archive", "unarchive", "snooze", "wake", "rename"] },
       chats: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 50, description: "The chats' keys, as the chats tool lists them." },

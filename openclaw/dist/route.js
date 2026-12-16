@@ -23,10 +23,18 @@
 /** The turn's source is read on the gateway and dropped before sealing. */
 
 
-/** Topics of the app's own: ones it creates, and ones an agent opens from them. A new chat's key
- * says `moonstone-app-` and has no further `:`, unlike a channel whose name starts that way; chats from
- * before it, and main chats, say `ios-native-`. */
-const APP_TOPIC = /^(?:moonstone-app-[^:]*$|ios-native-|dashboard:)/u;
+// The app's chats, by key alone. Shared/SessionKey.swift reads them the same way, and
+// test-vectors/session-keys.json holds the cases both check (PROTOCOL.md, People).
+
+/** A person's main chat (`moonstone-main-<person>`), or a guest's session in one
+ * (`agent:atlas:moonstone-main-<person>-guest-of-juno`). Strict, unlike the older markers: nothing
+ * else may follow, so a channel or a guest of a guest named that way is no chat. */
+const MAIN = /^agent:[^:]+:(moonstone-main-([0-9a-f]{8}))(?:-guest-of-((?:(?!-guest-of-)[^:])+))?$/u;
+/** Chats of the app's own before `moonstone-main-`: ones it creates, and ones an agent opens from
+ * them. An ordinary chat's key says `moonstone-app-` and has no further `:`, unlike a channel whose
+ * name starts that way; chats from before it, and older main chats, say `ios-native-`. A guest's
+ * session in one carries its suffix after the chat's own. */
+const CHAT = /^agent:[^:]+:(?:moonstone-app-[^:]*$|ios-native-|dashboard:)/u;
 /** Sessions nobody follows as a conversation: an agent's main session, heartbeats, jobs, helpers. */
 const NEVER_FOLLOWED = /^main$|:heartbeat$|^cron:|^subagent:/u;
 
@@ -111,7 +119,7 @@ function routeReply(sessionKey        , agentId                    , text       
   if (parts[0] !== "agent" || parts.length < 3) return null;
   const agent = agentId ?? parts[1];
   const rest = parts.slice(2).join(":");
-  if (APP_TOPIC.test(rest)) return { v: 2, kind: "reply", body: text, sessionKey, agentId: agent };
+  if (isChat(sessionKey)) return { v: 2, kind: "reply", body: text, sessionKey, agentId: agent };
   if (NEVER_FOLLOWED.test(rest)) return null;
   return { v: 2, kind: "refresh", sessionKey, agentId: agent };
 }
@@ -179,6 +187,8 @@ export function failedJobMessage(event                                          
 /** The chat a guest's session speaks in (`agent:atlas:moonstone-app-1-guest-of-juno` in
  * `agent:juno:moonstone-app-1`): a guest's reply is muted with its chat. */
 export function hostKey(sessionKey        )                     {
+  const main = sessionKey.match(MAIN);
+  if (main) return main[3] ? `agent:${main[3]}:${main[1]}` : undefined;
   const match = sessionKey.match(/^agent:[^:]+:((?:moonstone-app-[^:]*|ios-native-.*|dashboard:.*))-guest-of-([^:]+)$/u);
   return match ? `agent:${match[2]}:${match[1]}` : undefined;
 }
@@ -286,27 +296,28 @@ export function forDevice(message         , muted                               
 
 const PERSON = /^[0-9a-f]{8}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-/** A chat of the app's own or one an agent opened, a guest's session in either included. */
-const CHAT = /^agent:[^:]+:(?:moonstone-app-[^:]*$|ios-native-|dashboard:)/u;
 /** A chat an agent opened, or the Control UI started: it names no person, but may name its parent. */
 const OPENED = /^agent:[^:]+:dashboard:/u;
 
 /** The chat a session shows in: a guest's host, else itself. */
 export const chatOf = (sessionKey        ) => hostKey(sessionKey) ?? sessionKey;
 
-export const isChat = (sessionKey                    )                       => !!sessionKey && CHAT.test(sessionKey);
+/** A chat of the app's own or one an agent opened, a guest's session in either included. */
+export const isChat = (sessionKey                    )                       => !!sessionKey && (MAIN.test(sessionKey) || CHAT.test(sessionKey));
 
 /** Whether a session's parent (`spawnedBy`) decides whose it is: a chat an agent opened, or a session
  * that's no chat at all, such as a helper asking for approval on its parent chat's behalf. A chat the
  * app started names its person, or nobody, by its own key. */
-export const takesParent = (sessionKey        ) => OPENED.test(sessionKey) || !CHAT.test(sessionKey);
+export const takesParent = (sessionKey        ) => OPENED.test(sessionKey) || !isChat(sessionKey);
 
-/** The person whose chat this is: `ios-native-main-<id>` for their main chat, `moonstone-app-<id>-<uuid>`
- * for any other they started. A chat from before people (`moonstone-app-<uuid>`, `ios-native-<uuid>`,
- * `ios-native-main`) names nobody: a uuid's first group is eight hex digits too, so only a uuid after
- * the id counts. */
+/** The person whose chat this is: `moonstone-main-<id>` for their main chat (`ios-native-main-<id>`
+ * before it), `moonstone-app-<id>-<uuid>` for any other they started. A chat from before people
+ * (`moonstone-app-<uuid>`, `ios-native-<uuid>`, `ios-native-main`) names nobody: a uuid's first group
+ * is eight hex digits too, so only a uuid after the id counts. */
 export function chatPerson(sessionKey        )                     {
   const chat = chatOf(sessionKey);
+  const person = chat.match(MAIN)?.[2];
+  if (person) return person;
   const main = chat.match(/^agent:[^:]+:ios-native-main-(.*)$/u)?.[1];
   if (main !== undefined) return PERSON.test(main) ? main : undefined;
   const rest = chat.match(/^agent:[^:]+:moonstone-app-([^:]*)$/u)?.[1];

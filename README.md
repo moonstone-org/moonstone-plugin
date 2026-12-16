@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.13.3 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.14.0 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -63,9 +63,9 @@ If the plugin stops working, the chat list shows a notice. Moonstone never quiet
 
 Four steps, each in a file you can read:
 
-1. **Your device registers itself.** When you turn on the plugin, the app generates a P-256 key pair on your device and keeps the private half in Keychain. It sends only the public key, plus our forwarder address and bearer token, over your gateway connection (an OpenClaw method requiring approval and question rights, or Hermes's authenticated dashboard). The plugin stores registrations locally (`0600`) and refuses any forwarder origin except ours, so registering a device can't redirect your gateway elsewhere ([`openclaw/devices.ts`](openclaw/devices.ts), [`hermes/delivery.py`](hermes/delivery.py)).
+1. **Your device registers itself.** When you turn on the plugin, the app generates a P-256 key pair on your device and keeps the private half in Keychain. It sends only the public key, plus our forwarder address and bearer token, over your gateway connection (an OpenClaw method requiring approval and question rights, or Hermes's authenticated dashboard). The plugin stores registrations locally (`0600` on macOS and Linux, inherited folder permissions on Windows) and refuses any forwarder origin except ours, so registering a device can't redirect your gateway elsewhere ([`openclaw/devices.ts`](openclaw/devices.ts), [`hermes/delivery.py`](hermes/delivery.py)).
 2. **It listens for what should alert.** On OpenClaw, that's finished agent runs, automation posts, `chat.inject` messages, approval requests, questions, and failed scheduled tasks; for approvals and questions it signs in to its own gateway over `127.0.0.1` as an app would ([`openclaw/index.ts`](openclaw/index.ts)). On Hermes, it uses reply, human-input, and session-prompt hooks ([`hermes/__init__.py`](hermes/__init__.py)), and its send-only cron platform writes scheduled job results back into the chat that created them before sending a sealed alert ([Hermes details](hermes/README.md#cron-results-in-a-moonstone-chat)).
-3. **It decides, then seals.** The plugin picks an alert, a silent refresh, or nothing using the same rules our relay uses ([`openclaw/route.ts`](openclaw/route.ts), `reply_kind` in [`hermes/__init__.py`](hermes/__init__.py)). It attaches a monotonic sequence number so no message can be shown twice, pads the JSON to **2048 bytes**, and encrypts it to your device's key with Web Push's standard `aes128gcm` (RFC 8291), using only Node's or Python's built-in crypto ([`openclaw/seal.ts`](openclaw/seal.ts), [`hermes/seal.py`](hermes/seal.py)).
+3. **It decides, then seals.** The plugin picks an alert, a silent refresh, or nothing from the gateway's session and turn information ([`openclaw/route.ts`](openclaw/route.ts), `reply_kind` in [`hermes/__init__.py`](hermes/__init__.py)). It attaches a monotonic sequence number so no message can be shown twice, pads the JSON to **2048 bytes**, and encrypts it to your device's key with Web Push's standard `aes128gcm` (RFC 8291), using only Node's or Python's built-in crypto ([`openclaw/seal.ts`](openclaw/seal.ts), [`hermes/seal.py`](hermes/seal.py)).
 4. **It posts the sealed blob to our forwarder**, with one word beside it: `alert` or `silent`. The forwarder hands it to Apple, and your device's notification service extension opens it with the private key, verifies its sequence number, and displays it.
 
 ### Alert behavior
@@ -133,7 +133,7 @@ The plugin changes nothing itself. Only you can: tapping **Switch** changes that
 | [`PROTOCOL.md`](PROTOCOL.md) | Wire format, sealing, replay protection, Live Activities, and forwarder contract. |
 | [`SECURITY.md`](SECURITY.md) | Threat model, known limits, and private vulnerability reporting. |
 | [`guide.md`](guide.md) | What agents read via `moonstone_guide`; `npm run build` copies it into `hermes/`. |
-| [`test-vectors/`](test-vectors/) | Sealed messages, replay steps, and step kinds tested by both plugins and the app. |
+| [`test-vectors/`](test-vectors/) | Sealed messages, replay steps, and step kinds tested by both plugins and the app, and the chat keys the OpenClaw plugin and the app read alike. |
 | [`test/contract/`](test/contract/) | Installs each plugin on a fresh gateway end to end, run nightly against the newest releases. |
 
 The repository root is also the OpenClaw package, because OpenClaw's `git:` install reads from a repository's root.

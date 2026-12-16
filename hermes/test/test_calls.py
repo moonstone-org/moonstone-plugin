@@ -163,8 +163,9 @@ class RecordsTest(unittest.TestCase):
         self.records.add(self.line("e1", session="../../escape"))
         [file] = [f for f in Path(self.home, "moonstone-calls").iterdir() if f.suffix == ".json"]
         self.assertNotIn("escape", file.name)
-        self.assertEqual(stat.S_IMODE(os.stat(file).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(file.parent).st_mode), 0o700)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(file).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(file.parent).st_mode), 0o700)
 
     def test_bad_input_is_refused(self):
         for value in ({"call": "c1", "row": 1}, {"session": "s1", "row": 1}, {"session": "s1", "call": "c1", "row": True},
@@ -191,18 +192,18 @@ class RecordsTest(unittest.TestCase):
     def test_a_row_a_device_cant_read_whole_is_left_out_of_the_read(self):
         self.records.add({"session": "s1", "call": "c1", "answered": 42})
         file = next(f for f in Path(self.home, "moonstone-calls").iterdir() if f.suffix == ".json")
-        record = json.loads(file.read_text())
+        record = json.loads(file.read_text(encoding="utf-8"))
         record["answered"].append({"call": "c1", "row": 10 ** 400})
-        file.write_text(json.dumps(record))
+        file.write_text(json.dumps(record), encoding="utf-8")
         self.assertEqual(self.records.read("s1")["answered"], [{"call": "c1", "row": 42}])
 
     def test_a_long_line_is_cut_and_the_oldest_lines_go_past_the_limit(self):
         self.records.add(self.line("long", "x" * 9000))
         self.assertEqual(len(self.records.read("s1")["lines"][0]["text"]), calls.MAX_TEXT)
         file = next(f for f in Path(self.home, "moonstone-calls").iterdir() if f.suffix == ".json")
-        record = json.loads(file.read_text())
+        record = json.loads(file.read_text(encoding="utf-8"))
         record["lines"] = [dict(record["lines"][0], entry=f"e{i}") for i in range(calls.MAX_LINES)]
-        file.write_text(json.dumps(record))
+        file.write_text(json.dumps(record), encoding="utf-8")
         self.records.add(self.line("newest"))
         lines = self.records.read("s1")["lines"]
         self.assertEqual((len(lines), lines[0]["entry"], lines[-1]["entry"]), (calls.MAX_LINES, "e1", "newest"))

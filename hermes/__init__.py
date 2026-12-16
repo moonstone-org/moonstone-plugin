@@ -15,10 +15,11 @@ except ImportError:
 from .delivery import MAX_REGISTRATION, Delivery, Devices
 from .activity import Activities
 from .cron import CronDelivery, adapter as cron_adapter
+from .inbox import InboxWatcher
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.16.0"
+VERSION = "0.18.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -52,7 +53,7 @@ PLATFORM_HINT = (
 )
 
 
-def reply_kind(session, platform=""):
+def reply_kind(ctx, session, platform):
     if platform == "moonstone" or session.startswith("ios-native-"):
         return "reply"
     if (session == "main" or session.endswith(":heartbeat")
@@ -62,6 +63,13 @@ def reply_kind(session, platform=""):
     client = session_client() if session_client is not None else None
     if client and client.get("name") == "moonstone":
         return "reply"
+    # A Desktop chat keeps its original creator when Moonstone sends a turn in it.
+    # Older standalone dashboards have no per-turn client. See README.md, "What could break between Hermes releases".
+    if platform == "desktop":
+        turn_client = getattr(ctx, "turn_client", None)
+        sender = turn_client() if turn_client is not None else None
+        if isinstance(sender, dict) and sender.get("name") == "moonstone":
+            return "reply"
     return "refresh"
 
 
@@ -170,6 +178,8 @@ class Notifications:
             for asked in self.asking.values():
                 asked["timer"].cancel()
             self.asking.clear()
+        if hasattr(self, "inbox"):
+            self.inbox.close()
         if hasattr(self, "cron"):
             self.cron.close()
         self.activities.close()
@@ -272,7 +282,7 @@ class Notifications:
 
     def capture(self, session_id="", turn_id=None, assistant_response="", platform="", **_):
         if (isinstance(assistant_response, str) and isinstance(session_id, str)
-                and reply_kind(session_id, platform) == "reply"):
+                and reply_kind(self.ctx, session_id, platform) == "reply"):
             with self.lock:
                 # Keep only text needed by the fixed-size record, never history or prompts.
                 self.replies[(session_id, turn_id)] = assistant_response[:2048]
@@ -289,9 +299,13 @@ class Notifications:
         cron = self.ctx.current_cron_execution()
         if cron is not None:
             if failed:
+                if hasattr(self, "inbox"):
+                    self.inbox.note_failed_execution(getattr(cron, "execution_id", None), session_id)
                 self.route("task-failed", session_id, title="Scheduled task failed", jobId=cron.job_id)
+            elif hasattr(self, "inbox"):
+                self.inbox.note_cron_ended()
             return
-        kind = reply_kind(session_id, platform)
+        kind = reply_kind(self.ctx, session_id, platform)
         if kind:
             fields = {"title": "New reply"} if kind == "reply" else {}
             if kind == "reply" and body:
@@ -335,7 +349,7 @@ class Notifications:
         devices = self.devices.all()
         deliveries = self.delivery.deliveries
         return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "mutes": 1,
-                "channelRequests": 1, "devices": [
+                "channelRequests": 1, "routineInbox": 1, "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
 
@@ -425,6 +439,7 @@ def register(ctx):
     notifications = _notifications = Notifications(ctx, devices)
     # on_session_start has no native turn ID in Hermes. pre_llm_call does, before the model runs.
     notifications.cron = CronDelivery(home, notifications.route)
+    notifications.inbox = InboxWatcher(home, notifications.profile, devices, notifications.delivery.submit_to)
     ctx.register_hook("pre_tool_call", notifications.cron.before_tool)
     ctx.register_hook("post_tool_call", notifications.cron.after_tool)
     ctx.register_hook("pre_tool_call", notifications.tool_started)

@@ -7,8 +7,6 @@ so this module also keeps each chat's call record beside the profile: the lines,
 voice asked for. No Hermes imports at load: the dashboard route passes Hermes's helpers in.
 """
 
-import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +15,16 @@ import re
 import tempfile
 import time
 import uuid
+
+if __package__:
+    from .locking import locked
+else:
+    # Hermes's dashboard loads calls.py directly by path, outside the agent package.
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("moonstone_locking", Path(__file__).with_name("locking.py"))
+    _locking = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_locking)
+    locked = _locking.locked
 
 CHATGPT_MODEL = "gpt-realtime-2.1"
 CHATGPT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
@@ -233,14 +241,6 @@ class Records:
         # Session ids come from the request: hashed, so none can name a path.
         return self.dir / (hashlib.sha256(session.encode("utf-8")).hexdigest()[:40] + ".json")
 
-    @contextlib.contextmanager
-    def _locked(self, file):
-        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(str(file) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "r+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
-
     def _read(self, file):
         try:
             if file.is_symlink():
@@ -257,7 +257,7 @@ class Records:
         file = self._file(session)
         if not file.exists():
             return {"lines": [], "consults": [], "answered": []}
-        with self._locked(file):
+        with locked(file):
             value = self._read(file)
         # A row a device couldn't take whole would make it drop the whole record.
         def rows(field):
@@ -300,7 +300,8 @@ class Records:
             item = {"call": call, "entry": entry, "person": value["person"], "text": text[:MAX_TEXT], "at": at}
             key, field, limit = (lambda c: c.get("call") == call and c.get("entry") == entry), "lines", MAX_LINES
         file = self._file(session)
-        with self._locked(file):
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with locked(file):
             record = self._read(file)
             items = record.get(field) or []
             if any(key(existing) for existing in items):
@@ -310,7 +311,7 @@ class Records:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
                     json.dump(record, out, ensure_ascii=False, separators=(",", ":"))
-                os.replace(temp, file)  # mkstemp is always 0600.
+                os.replace(temp, file)  # mkstemp creates a 0600 file on POSIX.
             finally:
                 if os.path.exists(temp):
                     os.unlink(temp)
