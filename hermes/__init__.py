@@ -16,10 +16,11 @@ from .delivery import MAX_REGISTRATION, Delivery, Devices
 from .activity import Activities
 from .cron import CronDelivery, adapter as cron_adapter
 from .inbox import InboxWatcher
+from .rooms import RoomWatcher, is_room_session
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -54,6 +55,8 @@ PLATFORM_HINT = (
 
 
 def reply_kind(ctx, session, platform):
+    if is_room_session(platform, ctx=ctx):
+        return None
     if platform == "moonstone" or session.startswith("ios-native-"):
         return "reply"
     if (session == "main" or session.endswith(":heartbeat")
@@ -178,6 +181,8 @@ class Notifications:
             for asked in self.asking.values():
                 asked["timer"].cancel()
             self.asking.clear()
+        if hasattr(self, "rooms"):
+            self.rooms.close()
         if hasattr(self, "inbox"):
             self.inbox.close()
         if hasattr(self, "cron"):
@@ -199,22 +204,26 @@ class Notifications:
             sid for sid in (routed, session_id if isinstance(session_id, str) and session_id else None) if sid
         )]
 
-    def started(self, session_id="", turn_id=None, task_id="", parent_session_id="", **_):
+    def started(self, session_id="", turn_id=None, task_id="", parent_session_id="", platform="", session_key="", **_):
+        if is_room_session(platform, ctx=self.ctx, session_key=session_key):
+            return
         # Delegated subagent turns inherit their parent's session contextvars; keep them on their
         # own session id so a child turn never replaces or stops the parent chat's Live Activity.
         keys = self._activity_keys(session_id, child=bool(parent_session_id))
         if keys:
             self.activities.start(keys[0], turn_id, task_id, alternates=keys[1:])
 
-    def tool_started(self, session_id="", turn_id="", tool_name="", tool_call_id="", task_id="", **_):
-        if not session_id or not turn_id:
+    def tool_started(self, session_id="", turn_id="", tool_name="", tool_call_id="", task_id="", platform="", session_key="", **_):
+        if not session_id or not turn_id or is_room_session(platform, ctx=self.ctx, session_key=session_key):
             return
         try:
             self.activities.tool(f"agent:{self.profile}:{session_id}", turn_id, tool_name, tool_call_id, task_id)
         except (OSError, ValueError):
             pass  # Activity storage failures must not affect a tool call.
 
-    def resolved(self, request_id="", session_id="", **_):
+    def resolved(self, request_id="", session_id="", platform="", session_key="", **_):
+        if is_room_session(platform, ctx=self.ctx, session_key=session_key):
+            return
         with self.lock:
             for key, asked in list(self.asking.items()):
                 if asked["request"] == request_id:
@@ -289,7 +298,11 @@ class Notifications:
                 while len(self.replies) > 128:
                     self.replies.pop(next(iter(self.replies)))
 
-    def ended(self, session_id="", turn_id=None, completed=False, failed=False, interrupted=False, platform="", **_):
+    def ended(self, session_id="", turn_id=None, completed=False, failed=False, interrupted=False, platform="", session_key="", **_):
+        if is_room_session(platform, ctx=self.ctx, session_key=session_key):
+            if hasattr(self, "rooms"):
+                self.rooms.note_activity(kind="")
+            return
         self.activities.end(f"agent:{self.profile}:{session_id}", turn_id,
                             "stopped" if interrupted else "failed" if failed else "replied")
         with self.lock:
@@ -314,6 +327,10 @@ class Notifications:
 
     def human(self, kind="", request_id="", session_id="", session_key="", prompt="", platform="", **_):
         if not request_id or kind not in ("approval", "clarify"):
+            return
+        if is_room_session(platform, ctx=self.ctx, session_key=session_key):
+            if hasattr(self, "rooms"):
+                self.rooms.note_activity(kind="request.opened")
             return
         source = {"askedIn": platform} if isinstance(platform, str) and platform in MESSAGING_PLATFORMS else {}
         routed = _routed_session_id(session_key)
@@ -345,11 +362,15 @@ class Notifications:
             except (OSError, ValueError):
                 pass  # Registration storage failures must not affect a turn.
 
+    def room_activity(self, kind="", **_):
+        if hasattr(self, "rooms"):
+            self.rooms.note_activity(kind=kind)
+
     def status(self):
         devices = self.devices.all()
         deliveries = self.delivery.deliveries
         return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "mutes": 1,
-                "channelRequests": 1, "routineInbox": 1, "devices": [
+                "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
 
@@ -434,12 +455,17 @@ def register(ctx):
     from gateway.platforms.send_targets import StandaloneSendPolicy
 
     home = get_hermes_home()
-    devices = Devices(home, sequence_home=get_default_hermes_root(home=home))
+    root = get_default_hermes_root(home=home)
+    devices = Devices(home, sequence_home=root)
     global _notifications
     notifications = _notifications = Notifications(ctx, devices)
     # on_session_start has no native turn ID in Hermes. pre_llm_call does, before the model runs.
     notifications.cron = CronDelivery(home, notifications.route)
     notifications.inbox = InboxWatcher(home, notifications.profile, devices, notifications.delivery.submit_to)
+    notifications.rooms = RoomWatcher(
+        root, home, notifications.profile, devices,
+        lambda device, alert: notifications.delivery.submit_to(device, alert, capability="rooms"),
+    )
     ctx.register_hook("pre_tool_call", notifications.cron.before_tool)
     ctx.register_hook("post_tool_call", notifications.cron.after_tool)
     ctx.register_hook("pre_tool_call", notifications.tool_started)
@@ -457,6 +483,7 @@ def register(ctx):
     ctx.register_hook("on_human_input_resolved", notifications.resolved)
     # A gateway Webapp's own cards (v0.23.5 on). An older Hermes warns about the name and never calls it.
     ctx.register_hook("on_session_prompt", notifications.prompted)
+    ctx.register_hook("on_room_member_activity", notifications.room_activity)
     ctx.register_platform_handler("api_server", notifications.wire)
     ctx.on_unload(notifications.close)
 

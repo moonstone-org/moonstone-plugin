@@ -14,8 +14,39 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startForwarder } from "./forwarder.mjs";
 
+const upstream = "https://github.com/NousResearch/hermes-agent";
+const releaseTag = /^v\d+\.\d+\.\d+$/;
+
+async function latestTag() {
+  const token = process.env.GITHUB_TOKEN;
+  try {
+    const response = await fetch("https://api.github.com/repos/NousResearch/hermes-agent/releases/latest", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const tag = (await response.json()).tag_name;
+    if (typeof tag !== "string" || !releaseTag.test(tag)) throw new Error("expected a vX.Y.Z release tag");
+    return tag;
+  } catch (error) {
+    console.warn(`Hermes release API failed (${error.message}), trying GitHub's latest release redirect`);
+  }
+
+  // GitHub's release redirect works outside the API rate limit. Sorting tags would pick older
+  // calendar versions over v1.x, and a release commit can also carry canary and RC tags.
+  const response = await fetch(`${upstream}/releases/latest`, { redirect: "manual", signal: AbortSignal.timeout(20000) });
+  const location = response.headers.get("location");
+  const prefix = `${upstream}/releases/tag/`;
+  const tag = location?.slice(prefix.length);
+  if (response.status !== 302 || !location?.startsWith(prefix) || !releaseTag.test(tag)) {
+    throw new Error(`Could not resolve a stable Hermes release from GitHub (HTTP ${response.status})`);
+  }
+  return tag;
+}
+
 const repo = resolve(import.meta.dirname, "../..");
-const tag = process.argv[2] ?? (await (await fetch("https://api.github.com/repos/NousResearch/hermes-agent/releases/latest")).json()).tag_name;
+const tag = process.argv[2] ?? await latestTag();
+delete process.env.GITHUB_TOKEN; // Keep the workflow token out of the upstream install.
 const root = mkdtempSync(join(tmpdir(), "moonstone-contract-"));
 const source = join(root, "hermes-agent");
 const home = join(root, "home");
@@ -33,7 +64,7 @@ const api = (method, path, body, token = key) => fetch(`http://127.0.0.1:${port}
 let gateway;
 try {
   console.log(`Hermes ${tag}`);
-  execFileSync("git", ["clone", "--quiet", "--depth", "1", "--branch", tag, "https://github.com/NousResearch/hermes-agent.git", source], { stdio: "ignore" });
+  execFileSync("git", ["clone", "--quiet", "--depth", "1", "--branch", tag, `${upstream}.git`, source], { stdio: "ignore" });
   execFileSync("uv", ["venv", "--quiet", "--python", "3.14", ".venv"], { cwd: source, stdio: "ignore" });
   execFileSync("uv", ["pip", "install", "--quiet", "--python", ".venv/bin/python", "-e", ".[messaging,web]"], { cwd: source, stdio: "ignore" });
 

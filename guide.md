@@ -20,7 +20,7 @@ The app is made for working with agents rather than for messaging people. A mess
 - The Action button [iPhone]: on an iPhone that has one, one press opens a new chat already recording. Control Center and the Lock Screen have the same controls [iPhone, iPad]. [Set it up](moonstone://guide/controls)
 - The share sheet [iPhone, iPad]: a link, a photo, a file or text from any app goes straight into a chat. [Set it up](moonstone://guide/share-sheet)
 - Home Screen widgets [iPhone, iPad]: Agents shows the faces of their agents, each a tap from its main chat, with a dot on any that has something new there. Chats lists their latest chats, each a tap away. Agents also fits the Lock Screen. [Set it up](moonstone://guide/widgets)
-- On the Mac, ⌘N starts a chat and ⌘K jumps to one, and a chat can have a window of its own.
+- On Mac and iPad, ⌘N starts a chat. In ⌘K, type a chat name to jump to it, “new” and an agent’s name to start a chat with them, or the name of a page such as Settings. Use ↑ and ↓ to choose and Return to open. On the Mac, a chat can have a window of its own.
 
 ## Following your work
 
@@ -54,6 +54,7 @@ The app is made for working with agents rather than for messaging people. A mess
 ## Asking another agent in a chat
 
 - On OpenClaw and Hermes, the person types `@` and picks an agent. On Hermes, they send the first message before tagging another agent on the same gateway. Replies go to the agent they quote. Untagged messages go to the chat's own agent.
+- [Hermes] When a Hermes gateway has two or more agents, the person can also start a dedicated **Group Chat** (`New Group Chat…`, 2 to 6 agents) backed by Hermes's native Group Rooms. In a Group Room, agents share one transcript, can address each other with `@handle`, keep discussing on the gateway while the phone is locked, pause at Hermes's cap with Continue/Stop, and surface approvals in the room and Needs you.
 - With several gateways on, the picker also lists agents on other gateways. Typing a name alone never selects one. Only the person can ask across gateways. You can't tag or message an agent on another gateway yourself.
 - The first pick asks for permission. **Not Now** keeps the draft. **Allow** turns on **Settings › Agents Across Gateways** for all chats across the person's devices.
 - The first send creates a chat named “Moonstone mention” on the receiving gateway. It keeps the question, attached files, any quote, recent messages and excerpts from chats the person tags. Later mentions reuse that chat with a limited catch-up. Your reply can reach the original agent in its next catch-up.
@@ -71,6 +72,10 @@ The app is made for working with agents rather than for messaging people. A mess
 ## Automations
 
 - An automation scheduled from a chat posts its results back into that chat, with a card showing when it runs next. The clock on the chat list opens all of them.
+
+## Connectors [Hermes]
+
+- When `manage_connections` asks to install an MCP server, the person can review the address or command in the chat or open it from Needs you. They choose Install or Skip for each server. Ask them to enter any required keys in the card’s masked fields and use Sign In there if it appears.
 
 ## Connectors [OpenClaw]
 

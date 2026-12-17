@@ -31,7 +31,7 @@ The app gives the plugin one JSON object per device:
 
 Registering an `id` again replaces that device. A device can get every approval and question, so on OpenClaw registering or removing one takes `operator.approvals` and `operator.questions`, or `operator.admin`.
 
-A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, `inbox` when status advertises `routineInbox: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
+A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, `inbox` when status advertises `routineInbox: 1`, `rooms` when status advertises `groupRooms: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
 
 The forwarder hands out the `id`, so a device refuses one it has already seen: it would otherwise overwrite another gateway's key.
 
@@ -43,10 +43,11 @@ The plaintext is UTF-8 JSON:
 {
   "v": 2,
   "seq": 1794006306974,
-  "kind": "reply | approval | question | task-failed | inbox | refresh",
+  "kind": "reply | approval | question | task-failed | inbox | room | refresh",
   "title": "optional",
   "body": "optional",
-  "sessionKey": "agent:<agent>:<rest>",
+  "sessionKey": "agent:<agent>:<rest> or hermes-room-<roomId>",
+  "roomId": "for a Hermes group room alert or room approval",
   "agentId": "<agent>",
   "approvalId": "for an approval",
   "questionId": "for a question",
@@ -143,6 +144,7 @@ A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 - A pending approval or question can alert from any session under [Requests from other channels](#requests-from-other-channels).
 - A failed scheduled task alerts, with `jobId`. When the job runs again within 5 minutes, as OpenClaw's retry after an overloaded model or a dropped connection does, the alert waits for that run, up to 15 minutes past its time: one that works drops it, delivered or not, and a fourth failure in a row alerts however soon the job runs again (or, from 2026.11.10, waits for the agent's turn as below). A failure already handed to an agent waits for its turn alone. From OpenClaw 2026.11.10, a job an agent made in a chat gets a turn there when it fails, asking its agent to look into it, and the agent's reply is the alert: the failed task waits for that turn (up to 90 s for it to start, 15 minutes for it to end) and goes only to the devices that reply doesn't alert, because the agent stayed silent, the turn never came, the chat isn't their person's, or the chat is muted there.
 - On Hermes from plugin version 0.18.0 (`routineInbox: 1` in status), each newly filed unread Routine Inbox result sends an `inbox` alert once per device (`sessionKey`, `agentId`, `jobId`, plus `title` and `body` when `text: true`) only to devices registered with `inbox: true`. Existing Inbox results are seeded on first start without alerting, already-read or continued items do not alert even if marked unread later, and failed executions whose `task-failed` alert already went out do not send a second `inbox` alert.
+- On Hermes from plugin version 0.19.0 (`groupRooms: 1` in status), internal `bot_room` member turns send nothing from regular reply, approval or Live Activity hooks. Instead, an install-wide room watcher sends one `room` alert per settled or paused discussion (with `sessionKey: "hermes-room-<roomId>"`, `roomId`, `agentId` of the last speaker, plus `title` and `body` when `text: true`), and sends `approval` alerts with `sessionKey: "hermes-room-<roomId>"`, `roomId` and `approvalId: "hermes-room:<roomId>:<requestId>:<generation>"` for pending room approvals, once per device registered with `rooms: true`. Existing room events are seeded on first start without alerting, and a muted `hermes-room-<roomId>` key turns `room` alerts into a silent `refresh` while approvals still alert.
 - On OpenClaw, a device naming its person gets only what that person is in: [People](#people).
 
 ## People
@@ -172,7 +174,7 @@ A device that names no person, and one whose registering connection the gateway 
 
 Plugin version 0.4.6 advertises `mutes: 1` in status. The registration optionally adds `muted`, the chats this device muted: each chat's session key to when its mute ends, in milliseconds since 1970, or `0` for until the person unmutes it. At most 256 chats; omitting it, null or an empty object mutes none. A device sends it only to a plugin that advertises `mutes`, so an older plugin never sees a registration it might refuse.
 
-A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` is a personal main key after the agent or starts with `moonstone-app-`, `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
+A guest's session (`agent:<guest>:<rest>-guest-of-<owner>`, where `rest` is a personal main key after the agent or starts with `moonstone-app-`, `ios-native-` or `dashboard:`) is muted with its chat, `agent:<owner>:<rest>`. On Hermes from plugin 0.19.0 (`groupRooms: 1`), `muted` also accepts `hermes-room-<roomId>` keys, turning `room` alerts for that room into a silent `refresh` for that device. A reply in a muted chat, an automation's post included, is sealed as a `refresh` for that device instead of an alert: its app still reads the reply in the background and marks the chat unread, with no sound or banner. Mutes apply only to replies and room summaries. A test alert always alerts. Each device sends its own list, so a chat muted on one device alerts another that hasn't heard yet; the app keeps the lists in step across a person's devices.
 
 ## Requests from other channels
 

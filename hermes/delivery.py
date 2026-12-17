@@ -43,7 +43,7 @@ def muted_registration(value):
     if not isinstance(value, dict) or len(value) > MAX_MUTED:
         raise ValueError("Invalid muted chats")
     for key, until in value.items():
-        if (not isinstance(key, str) or not key.startswith("agent:") or len(key) > 512
+        if (not isinstance(key, str) or not key.startswith(("agent:", "hermes-room-")) or len(key) > 512
                 or type(until) not in (int, float) or until != until or until < 0 or until == float("inf")):
             raise ValueError("Invalid muted chats")
     return dict(value) or None
@@ -74,7 +74,7 @@ def for_device(alert, device, now=None):
             and alert.get("sessionKey") not in device.get("followed", ())):
         return None
     muted = device.get("muted")
-    if alert.get("kind") != "reply" or not muted or "test" in alert:
+    if alert.get("kind") not in ("reply", "room") or not muted or "test" in alert:
         return alert
     until = muted.get(alert.get("sessionKey"))
     if until is None and host_key(alert.get("sessionKey")):
@@ -108,11 +108,14 @@ def registration(value):
         raise ValueError("Expected other channels preference")
     if "inbox" in value and type(value["inbox"]) is not bool:
         raise ValueError("Expected inbox preference")
+    if "rooms" in value and type(value["rooms"]) is not bool:
+        raise ValueError("Expected rooms preference")
     return {**{key: value[key] for key in ("v", "id", "name", "forwarder", "token", "p256dh", "auth", "text")},
             **({"activities": activities} if activities else {}), **({"muted": muted} if muted else {}),
             **({"otherChannels": value["otherChannels"]} if "otherChannels" in value else {}),
             **({"followed": followed} if followed else {}),
-            **({"inbox": value["inbox"]} if "inbox" in value else {})}
+            **({"inbox": value["inbox"]} if "inbox" in value else {}),
+            **({"rooms": value["rooms"]} if "rooms" in value else {})}
 
 
 def same(a, b):
@@ -255,12 +258,12 @@ class Delivery:
         except queue.Full:
             LOG.warning("Moonstone push queue full; dropped notification")
 
-    def submit_to(self, device, alert):
-        """Queue an already-claimed alert for one specific device (e.g. an Inbox result)."""
+    def submit_to(self, device, alert, *, capability="inbox"):
+        """Queue an already-claimed alert for one specific device (e.g. Inbox or Group Room)."""
         if self.stopping.is_set():
             return
         try:
-            self.pending.put_nowait(("device", device, alert))
+            self.pending.put_nowait(("device", device, alert, capability))
         except queue.Full:
             LOG.warning("Moonstone push queue full; dropped notification")
 
@@ -317,9 +320,10 @@ class Delivery:
             try:
                 if isinstance(alert, tuple):
                     if alert[0] == "device":
-                        _, device, single = alert
+                        _, device, single = alert[0], alert[1], alert[2]
+                        capability = alert[3] if len(alert) > 3 else "inbox"
                         current = next(
-                            (d for d in self.devices.all() if same(d, device) and d.get("inbox") is True),
+                            (d for d in self.devices.all() if same(d, device) and d.get(capability) is True),
                             None,
                         )
                         if current is not None:
