@@ -100,9 +100,7 @@ _calls_module = None
 
 
 def calls():
-    """The plugin's `calls.py`. This file loads apart from the agent plugin's package, so its sibling
-    comes by path, unresolved: Hermes tells which plugin asks for a signed request by the caller's
-    file, which must sit under the installed plugin's directory, not a link's target."""
+    """Load the call record alongside the dashboard router."""
     global _calls_module
     if _calls_module is None:
         spec = importlib.util.spec_from_file_location("moonstone_dashboard_calls", Path(__file__).parent.parent / "calls.py")
@@ -115,54 +113,6 @@ def calls():
 def hermes_home():
     from hermes_constants import get_hermes_home
     return get_hermes_home()
-
-
-class _Answer:
-    """xAI's answer to the private fallback, shaped as Hermes's `ProviderResponse`."""
-
-    def __init__(self, response):
-        self.status = response.status_code
-        self.body = response.content
-
-    def json(self):
-        return json.loads(self.body)
-
-
-def grok_private_token(url, payload):
-    """A Grok secret through Hermes's own xAI resolver, for a Hermes whose signed requests cover only
-    ChatGPT: a private function (README, "What could break"). The token stays inside this call."""
-    import httpx
-    from hermes_cli.auth_xai import resolve_xai_oauth_runtime_credentials
-    token = str(resolve_xai_oauth_runtime_credentials().get("api_key") or "").strip()
-    if not token:
-        from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
-        raise ProviderNotSignedIn("Not signed in to Grok in Hermes")
-    try:
-        with httpx.Client(timeout=20, follow_redirects=False) as client:
-            return _Answer(client.post(url, json=payload, headers={"Authorization": f"Bearer {token}"}))
-    except httpx.HTTPError as exc:
-        raise type(exc)(str(exc)) from None  # Its request holds the token.
-    finally:
-        token = None
-
-
-@router.get("/calls/status")
-async def calls_status():
-    return calls().status()
-
-
-@router.post("/calls/session")
-async def calls_session(request: Request):
-    value = await body(request, "call request")
-
-    def start():
-        from hermes_cli.plugin_provider_requests import credentialed_provider_request
-        return calls().start(value, hermes_home(), credentialed_provider_request, grok_private_token)
-    try:
-        return await asyncio.to_thread(start)
-    except calls().CallError as failure:
-        LOG.warning("Moonstone call setup failed: %s", failure.message)
-        raise HTTPException(failure.status, failure.message) from None
 
 
 @router.get("/calls/record")

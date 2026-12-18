@@ -20,7 +20,7 @@ from .rooms import RoomWatcher, is_room_session
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -55,12 +55,15 @@ PLATFORM_HINT = (
 
 
 def reply_kind(ctx, session, platform):
-    if is_room_session(platform, ctx=ctx):
+    # A helper runs as platform `subagent` in a copy of its parent turn's context, so the client
+    # checks below would read its parent chat's. Its parent's own reply is the one that alerts. See
+    # README.md, "What could break between Hermes releases".
+    if platform == "subagent" or session.startswith("subagent:") or is_room_session(platform, ctx=ctx):
         return None
     if platform == "moonstone" or session.startswith("ios-native-"):
         return "reply"
     if (session == "main" or session.endswith(":heartbeat")
-            or session.startswith(("cron:", "subagent:", "cron_"))):
+            or session.startswith(("cron:", "cron_"))):
         return None
     # Canonical GUI chats declare their creator. See README.md, "What could break between Hermes releases".
     client = session_client() if session_client is not None else None
@@ -74,6 +77,37 @@ def reply_kind(ctx, session, platform):
         if isinstance(sender, dict) and sender.get("name") == "moonstone":
             return "reply"
     return "refresh"
+
+
+def _chat_alerts_follow_ups(session, platform):
+    """Whether an automation wake in this chat (with `ctx.turn_client()` cleared) will alert on
+    its own: true for Moonstone-created chats and legacy `ios-native-` chats outside stateless
+    `api_server`, false for a Desktop-created chat that only alerted via `ctx.turn_client()`.
+    See README.md, "What could break between Hermes releases"."""
+    if platform == "api_server":
+        return False
+    if platform == "moonstone" or session.startswith("ios-native-"):
+        return True
+    client = session_client() if session_client is not None else None
+    return bool(client and client.get("name") == "moonstone")
+
+
+def _is_background_delegation(tool_name, result):
+    """Whether a `post_tool_call` result is `delegate_task` handing work off to a background
+    helper, whose completion wakes a follow-up turn. See README.md, "What could break between
+    Hermes releases"."""
+    if tool_name != "delegate_task":
+        return False
+    if isinstance(result, str):
+        if "dispatched" not in result or "background" not in result:
+            return False
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    return (isinstance(result, dict)
+            and result.get("status") == "dispatched"
+            and result.get("mode") == "background")
 
 
 
@@ -167,6 +201,9 @@ class Notifications:
         if devices is not None:
             self.activities.sync()
         self.replies = {}
+        # Turns that dispatched a background helper via `delegate_task`, keyed by `("turn", turn_id)`
+        # when Hermes supplies a turn id (surviving mid-turn compression) else `("session", session_id)`.
+        self.delegated = {}
         # Each gateway chat's question waiting on the person, from the human-input hook until it
         # ends: its request id, the alert held for `CARD_WAIT`, its timer, whether an alert went, and
         # how many cards it showed.
@@ -220,6 +257,22 @@ class Notifications:
             self.activities.tool(f"agent:{self.profile}:{session_id}", turn_id, tool_name, tool_call_id, task_id)
         except (OSError, ValueError):
             pass  # Activity storage failures must not affect a tool call.
+
+    def tool_finished(self, session_id="", turn_id=None, tool_name="", result=None, platform="", session_key="", **_):
+        if is_room_session(platform, ctx=self.ctx, session_key=session_key):
+            return
+        if not _is_background_delegation(tool_name, result):
+            return
+        if turn_id is not None and turn_id != "":
+            key = ("turn", turn_id)
+        elif isinstance(session_id, str) and session_id:
+            key = ("session", session_id)
+        else:
+            return
+        with self.lock:
+            self.delegated[key] = True
+            while len(self.delegated) > 128:
+                self.delegated.pop(next(iter(self.delegated)))
 
     def resolved(self, request_id="", session_id="", platform="", session_key="", **_):
         if is_room_session(platform, ctx=self.ctx, session_key=session_key):
@@ -307,6 +360,9 @@ class Notifications:
                             "stopped" if interrupted else "failed" if failed else "replied")
         with self.lock:
             body = self.replies.pop((session_id, turn_id), None)
+            by_turn = self.delegated.pop(("turn", turn_id), False) if (turn_id is not None and turn_id != "") else False
+            by_session = self.delegated.pop(("session", session_id), False) if (isinstance(session_id, str) and session_id) else False
+            delegated = by_turn or by_session
         if not isinstance(session_id, str) or not session_id or interrupted or not (completed or failed):
             return
         cron = self.ctx.current_cron_execution()
@@ -319,6 +375,13 @@ class Notifications:
                 self.inbox.note_cron_ended()
             return
         kind = reply_kind(self.ctx, session_id, platform)
+        if kind == "reply" and delegated and completed and not failed and _chat_alerts_follow_ups(session_id, platform):
+            # Hermes runs top-level `delegate_task` in the background and tells the model to end
+            # this turn with a one-line status; the follow-up turn with the result is the alert.
+            # Keep Turn 1 audible when the follow-up turn wouldn't alert (a Desktop-created chat
+            # whose `turn_client()` Hermes clears on automation wakes, or stateless `api_server`).
+            # See README.md, "What could break between Hermes releases".
+            kind = "refresh"
         if kind:
             fields = {"title": "New reply"} if kind == "reply" else {}
             if kind == "reply" and body:
@@ -369,7 +432,7 @@ class Notifications:
     def status(self):
         devices = self.devices.all()
         deliveries = self.delivery.deliveries
-        return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "mutes": 1,
+        return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "localActivities": 1, "mutes": 1,
                 "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
@@ -469,6 +532,7 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", notifications.cron.before_tool)
     ctx.register_hook("post_tool_call", notifications.cron.after_tool)
     ctx.register_hook("pre_tool_call", notifications.tool_started)
+    ctx.register_hook("post_tool_call", notifications.tool_finished)
     guide.register(ctx, VERSION)
     feedback.register(ctx)
     ctx.register_platform("moonstone", "Moonstone", adapter_factory=lambda config: cron_adapter(notifications.cron, config),

@@ -89,6 +89,51 @@ test("the app's early hint covers the run it was sent with, not the chat's later
   f.activities.close(); assert.equal(f.scheduled.size, 0);
 });
 
+test("a card the phone already started moves at once for its own run only", async () => {
+  const f = fixture(timing), d = device(), key = d.activities![0].sessionKey;
+  assert.equal(parseActivity({ ...d.activities![0], onCard: "yes" }), false);
+  assert.equal(parseActivity({ ...d.activities![0], onCard: true })?.onCard, true);
+  // Foreground, the card waits like any other long follow.
+  f.activities.register(away(d, false)); f.activities.start(key, "carded");
+  f.activities.register(away(d, false, { onCard: true, currentRun: { id: "carded", startedAt: 1000 } })); await f.tick(1);
+  assert.equal(f.sent.length, 0);
+  f.activities.register(away(d, true, { onCard: true, currentRun: { id: "carded", startedAt: 1000 } })); await f.tick();
+  assert.deepEqual([f.sent[0]?.event, f.sent[0]?.phase, f.sent[0]?.runID], ["start", "working", createHash("sha256").update("carded").digest("hex")], "no minute, no 15 seconds");
+  f.activities.human(key, "question"); await f.tick();
+  assert.equal(f.sent.at(-1)?.phase, "needsYou");
+  f.activities.end(key, "carded", "replied"); await f.tick();
+  assert.deepEqual([f.sent.at(-1)?.event, f.sent.at(-1)?.phase], ["end", "replied"]);
+  // The registration still says so, late: the chat's next run waits for the time rule.
+  const count = f.sent.length;
+  f.activities.start(key, "later"); f.activities.register(away(d, true, { onCard: true, currentRun: { id: "carded", startedAt: 1000 } })); await f.tick(30);
+  assert.equal(f.sent.length, count, "a later run never inherits the card's hint");
+  await f.tick(30); assert.deepEqual([f.sent.at(-1)?.event, f.sent.at(-1)?.runID], ["start", createHash("sha256").update("later").digest("hex")]);
+  f.activities.end(key, "later", "replied"); await f.tick();
+  // A hint on a manual follow, or with no run named, changes nothing.
+  f.activities.start(key, "plain"); f.activities.register(away(d, true, { onCard: true })); await f.tick(30);
+  assert.equal(f.sent.at(-1)?.phase, "replied");
+  f.activities.close(); assert.equal(f.scheduled.size, 0);
+});
+
+test("a card's hint never starts an ended or unrelated run", async () => {
+  const f = fixture(timing), d = device(), key = d.activities![0].sessionKey;
+  f.activities.register(away(d, true));
+  f.activities.start(key, "done"); f.activities.end(key, "done", "replied");
+  f.activities.start("agent:a:cron:job", "other");
+  f.activities.register(away(d, true, { onCard: true, currentRun: { id: "done", startedAt: 1000 } })); await f.tick(120);
+  assert.equal(f.sent.length, 0);
+  f.activities.close(); assert.equal(f.scheduled.size, 0);
+  // A run known only from the registration (its start missed, maybe over): no card until the plugin hears it.
+  const g = fixture(timing), key2 = device().activities![0].sessionKey;
+  g.activities.register(away(device(), true, { onCard: true, currentRun: { id: "seeded", startedAt: 1000 } })); await g.tick(5);
+  assert.equal(g.sent.length, 0);
+  g.activities.observe(key2, "other"); await g.tick();
+  assert.equal(g.sent.length, 0, "another run's event says nothing about this one");
+  g.activities.observe(key2, "seeded"); await g.tick();
+  assert.deepEqual([g.sent[0]?.event, g.sent[0]?.runID], ["start", createHash("sha256").update("seeded").digest("hex")]);
+  g.activities.close(); assert.equal(g.scheduled.size, 0);
+});
+
 test("helpers that finish as the person leaves leave no card, unless their announce turn works", async () => {
   const f = fixture(timing), d = device(), key = d.activities![0].sessionKey;
   f.activities.register(away(d, true)); f.activities.start(key, "quiet"); f.activities.helper(key, "agent:a:subagent:one", true);
@@ -187,7 +232,7 @@ test("actual plugin registration and lifecycle hooks handle silent, abort, error
     plugin.register({ registerTool() {}, logger: { warn() {} }, runtime: { state: { resolveStateDir: () => folder }, events: { onAgentEvent: (fn: any) => { event = fn; return () => {}; }, onSessionTranscriptUpdate: (fn: any) => { transcript = fn; return () => {}; } } }, registerGatewayMethod: (name: string, fn: any) => methods.set(name, fn), on: (name: string, fn: any) => hooks.set(name, fn), registerService: (value: any) => service = value });
     let result: any;
     const call = (method: string, params = {}) => methods.get(`moonstone.notifications.${method}`)({ params, client: { connect: { scopes: ["operator.admin"] } }, respond: (ok: boolean, value: any) => { assert.ok(ok); result = value; } });
-    call("status"); assert.equal(result.liveActivities, 2); assert.equal(result.protocol, 2); assert.equal(result.version, JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version); assert.equal(result.mutes, 1);
+    call("status"); assert.equal(result.liveActivities, 2); assert.equal(result.localActivities, 1); assert.equal(result.protocol, 2); assert.equal(result.version, JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version); assert.equal(result.mutes, 1);
     const d = device(); call("register", d); await service.start({ config: {} });
     // A forward with no answer goes once more, the same sealed body, and the device's health is that answer.
     const forwards: string[] = [], bounds: number[] = [], ordinary = globalThis.fetch, timeout = AbortSignal.timeout;
@@ -210,6 +255,11 @@ test("actual plugin registration and lifecycle hooks handle silent, abort, error
       call("status"); assert.equal(result.devices[0].delivery.status, 0);
     } finally { globalThis.fetch = ordinary; AbortSignal.timeout = timeout; }
     const fire = async (runId: string, data: any) => { event({ sessionKey: d.activities![0].sessionKey, runId, stream: "lifecycle", data }); await new Promise(setImmediate); };
+    // If only the phone saw the run, its terminal event must not push-start a fresh card.
+    call("register", away(d, true, { onCard: true, currentRun: { id: "finished", startedAt: Date.now() / 1000 } }));
+    await fire("finished", { phase: "end", terminalReply: { disposition: "silent" } });
+    assert.equal(posts.some(p => p.body.event === "start"), false);
+    call("register", d);
     // The person has been away past the moment even a run known to be long waits.
     const realNow = Date.now; Date.now = () => realNow() + 10_000;
     await fire("ordinary-tool", { phase: "start", startedAt: Date.now() });

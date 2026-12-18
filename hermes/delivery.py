@@ -393,7 +393,8 @@ class Delivery:
                 error.close()
             except OSError:
                 # No answer at all (a timeout, a dropped connection): one more try, as after a 502.
-                # Same body and seq, so the device opens it once even if both arrive.
+                # Same body and seq: the forwarder sends it once if Apple took the first, and the
+                # device opens it once even if both arrive.
                 if attempt == 0:
                     continue
                 raise

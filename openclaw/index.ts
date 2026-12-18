@@ -21,7 +21,7 @@ import { registerFeedback } from "./feedback.ts";
 import { registerPermissions } from "./permissions.ts";
 import { registerBrowserPointer } from "./browser-pointer.ts";
 
-const VERSION = "0.14.1";
+const VERSION = "0.15.0";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -118,7 +118,8 @@ export default definePluginEntry({
       let response: Response;
       try {
         // One more try after a 502 (APNs failed) or no answer at all (a timeout, a dropped connection).
-        // It's the same sealed body and seq, so the device opens it once even if both arrive.
+        // It's the same sealed body and seq: the forwarder sends it once if Apple took the first,
+        // and the device opens it once even if both arrive.
         const first = await post().catch(() => undefined);
         // Not after a stop: what was asked before it ends with the first try.
         if (stopped && !first) throw new Error("stopped");
@@ -387,6 +388,8 @@ export default definePluginEntry({
         version: VERSION,
         protocol: PROTOCOL,
         liveActivities: 2,
+        // A long follow may say its run is already on the phone's card (PROTOCOL.md, `onCard`).
+        localActivities: 1,
         // Devices may send the chats they muted (PROTOCOL.md, Muted chats).
         mutes: 1,
         channelRequests: 1,
@@ -453,6 +456,9 @@ export default definePluginEntry({
         stopped = false;
         const offEvents = api.runtime.events.onAgentEvent((event) => {
           const { sessionKey, runId, data } = event;
+          // A terminal event may be the first event we hear. Never announce work already over.
+          const terminal = event.stream === "lifecycle" && (data?.phase === "end" || data?.phase === "error");
+          if (sessionKey && runId && !terminal) activities.observe(sessionKey, runId);
           if (sessionKey && event.stream === "lifecycle") {
             if (data?.phase === "start") activities.start(sessionKey, runId, typeof data.startedAt === "number" ? data.startedAt / 1000 : undefined);
             else if (data?.phase !== "end" && data?.phase !== "error") activities.resume(sessionKey, runId);

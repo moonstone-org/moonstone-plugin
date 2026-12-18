@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.14.1 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.15.0 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -81,7 +81,7 @@ The exact wire format, padding, replay window, and forwarder answers are in [`PR
 
 ### What this protects
 
-- **Our server can't read your notifications.** Your gateway seals each alert to a key only your device holds. Our forwarder passes along ciphertext it can't open, keeps no record of it, and sees fixed-size payloads (2150 bytes) so even length reveals nothing.
+- **Our server can't read your notifications.** Your gateway seals each alert to a key only your device holds. Our forwarder passes along ciphertext it can't open, keeps no payload or delivery history (only a hash of the sealed body for ten minutes, so a retry isn't shown twice), and sees fixed-size payloads (2150 bytes) so even length reveals nothing.
 - **Neither can Apple.** APNs sees the same sealed payload behind the words "New notification".
 - **An alert does what it says.** Each one opens once, only on your device, and Allow approves the exact command the alert shows.
 
@@ -110,7 +110,7 @@ Besides sealed notifications and Live Activities, the plugin bridges a narrow se
 | **Permission requests** (`moonstone_request_permissions`) | OpenClaw | Lets an agent ask you to widen a chat's permission mode via a chat card; changes nothing itself ([details](#permissions)). | [`openclaw/permissions.ts`](openclaw/permissions.ts) |
 | **Tool status** | OpenClaw | Owner-only check of bundled gateway CLIs (such as `gog` accounts and services from an explicit file keyring; never tokens or scopes). | [`openclaw/tool-status.ts`](openclaw/tool-status.ts) |
 | **Automations in chats** | Hermes | Registers the send-only `moonstone` platform so scheduled jobs created in a Moonstone chat write results back into that chat and send a sealed alert. | [`hermes/cron.py`](hermes/cron.py) |
-| **Voice calls** | Hermes | Mints short-lived call sessions on your profile's ChatGPT or Grok sign-in (audio runs straight between your device and OpenAI or xAI, never through Hermes) and stores call transcripts locally in `$HERMES_HOME/moonstone-calls/`. | [`hermes/calls.py`](hermes/calls.py) |
+| **Call transcripts** | Hermes | Syncs spoken lines between Moonstone devices. Hermes handles call setup and audio providers without the plugin. | [`hermes/calls.py`](hermes/calls.py) |
 
 ### Feedback about Moonstone
 

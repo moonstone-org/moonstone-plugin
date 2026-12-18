@@ -44,7 +44,7 @@ def step_kind(name):
 def activity_registration(value):
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) - {"trackingID", "sessionKey", "mode", "backgrounded", "eligible", "currentRun"}:
+    if not isinstance(value, dict) or set(value) - {"trackingID", "sessionKey", "mode", "backgrounded", "eligible", "onCard", "currentRun"}:
         raise ValueError("Invalid activity")
     tracking = value.get("trackingID")
     if not isinstance(tracking, str) or str(uuid.UUID(tracking)) != tracking.lower():
@@ -53,6 +53,8 @@ def activity_registration(value):
     if not isinstance(session, str) or not session or len(session) > 1024 or any(ord(c) < 32 for c in session):
         raise ValueError("Invalid session")
     if value.get("mode") not in ("long", "manual") or type(value.get("backgrounded")) is not bool or type(value.get("eligible")) is not bool:
+        raise ValueError("Invalid activity mode")
+    if "onCard" in value and type(value["onCard"]) is not bool:
         raise ValueError("Invalid activity mode")
     run = value.get("currentRun")
     if "currentRun" in value:
@@ -147,9 +149,22 @@ class Activities:
                     run = self._run(**seed, session=follow["sessionKey"], seen=None)
                     self.runs[follow["sessionKey"]] = run
                 target["run"] = run
+                self._card(target, follow, run)
                 self._qualify(target)
             if any(not run["ended"] and self.now() - run["startedAt"] < self.cap for run in self.runs.values()):
                 self._watch()
+
+    def _card(self, target, follow, run):
+        """`onCard`: the phone already shows the follow's current run on its card. Hermes's lifecycle
+        turn id differs from the app's stream id, so the hint binds, once per stream id, to the turn
+        observed working as it arrives, never to a later one; with none, it binds to nothing."""
+        hint = follow.get("currentRun", {}).get("id") if follow.get("onCard") and follow["mode"] == "long" else None
+        if hint is None:
+            target.pop("cardHint", None)
+            target.pop("cardRun", None)
+        elif target.get("cardHint") != hint:
+            target["cardHint"] = hint
+            target["cardRun"] = run if run and not run["ended"] and run["seen"] is not None and hint not in self.ended_ids else None
 
     def _run(self, id, startedAt, session, *, seen):
         # "seen": when the lifecycle hook arrived, on the plugin's clock.
@@ -194,6 +209,8 @@ class Activities:
                 primary["pending"] = target_waits["ids"]
                 added_waits = len(target_waits["ids"]) > before
         for target in self.targets.values():
+            if target.get("cardRun") is other:
+                target["cardRun"] = primary  # The same turn, under its other segment.
             if target["run"] is other:
                 was_announced = target["announced"]
                 announced_at = target.get("announcedStartedAt", other["startedAt"])
@@ -480,7 +497,8 @@ class Activities:
             return
         if not manual and (run["seen"] is None or not follow["backgrounded"]):
             return
-        if not manual:
+        # The phone already shows this observed turn on its card: it moves now, while the person is away.
+        if not manual and target.get("cardRun") is not run:
             away_at = self.away.get(target["device"]["id"], self.now())
             if run["seen"] > away_at + self.window:
                 return

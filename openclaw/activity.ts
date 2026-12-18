@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { forwarderOrigin, type Device } from "./devices.ts";
 import { stepKind, type StepKind } from "./steps.ts";
 
-export type ActivityFollow = { trackingID: string; sessionKey: string; mode: "long" | "manual"; backgrounded: boolean; eligible: boolean; currentRun?: { id: string; startedAt: number } };
+export type ActivityFollow = { trackingID: string; sessionKey: string; mode: "long" | "manual"; backgrounded: boolean; eligible: boolean; onCard?: boolean; currentRun?: { id: string; startedAt: number } };
 export type ActivityEvent = { v: 1; trackingID: string; runID: string; seq: number; event: "start" | "update" | "end"; startedAt: number; phase: "working" | "needsYou" | "replied" | "failed" | "stopped" | "stillWorking"; needsYou: number; endedAt?: number; step?: StepKind; steps?: number; stepAt?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export function parseActivity(value: any): ActivityFollow | undefined | false {
   if (value == null) return undefined;
-  if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["trackingID", "sessionKey", "mode", "backgrounded", "eligible", "currentRun"].includes(k))) return false;
-  if (!uuid.test(value.trackingID) || typeof value.sessionKey !== "string" || !value.sessionKey || value.sessionKey.length > 1024 || /[\u0000-\u001f]/u.test(value.sessionKey) || !["long", "manual"].includes(value.mode) || typeof value.backgrounded !== "boolean" || typeof value.eligible !== "boolean") return false;
+  if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["trackingID", "sessionKey", "mode", "backgrounded", "eligible", "onCard", "currentRun"].includes(k))) return false;
+  if (!uuid.test(value.trackingID) || typeof value.sessionKey !== "string" || !value.sessionKey || value.sessionKey.length > 1024 || /[\u0000-\u001f]/u.test(value.sessionKey) || !["long", "manual"].includes(value.mode) || typeof value.backgrounded !== "boolean" || typeof value.eligible !== "boolean" || (value.onCard !== undefined && typeof value.onCard !== "boolean")) return false;
   const run = value.currentRun;
   if (run !== undefined && (!run || typeof run !== "object" || Array.isArray(run) || Object.keys(run).some(k => !["id", "startedAt"].includes(k)) || typeof run.id !== "string" || !run.id || run.id.length > 1024 || !Number.isFinite(run.startedAt) || run.startedAt <= 0 || run.startedAt > Date.now() / 1000 + 300)) return false;
   return { ...value, trackingID: value.trackingID.toLowerCase(), ...(run ? { currentRun: { ...run } } : {}) };
@@ -30,13 +30,15 @@ export function parseActivities(value: any): ActivityFollow[] | undefined | fals
  * the same `id`. */
 /** `seenAt`: when this plugin first knew of the row's run, on its own clock (`startedAt` can be the
  * phone's). `helped`: this plugin saw one of its helpers start or end. */
+/** `observed`: this plugin heard one of the run's own events, not only the app's registration. */
 /** `step`, `steps`, `stepAt`: the kind of its latest tool call, how many it has started, and when
  * the latest did; `calls` the call ids already counted, as a call can show in two event streams. */
-type Run = { id: string; native: string; turns: Set<string>; startedAt: number; seenAt: number; eligible: boolean; pending: Set<string>; ended: boolean; held: boolean; helped?: boolean; grace?: ReturnType<typeof setTimeout>; step?: StepKind; steps?: number; stepAt?: number; calls?: Set<string> };
+type Run = { id: string; native: string; turns: Set<string>; startedAt: number; seenAt: number; eligible: boolean; pending: Set<string>; ended: boolean; held: boolean; observed: boolean; helped?: boolean; grace?: ReturnType<typeof setTimeout>; step?: StepKind; steps?: number; stepAt?: number; calls?: Set<string> };
 /** `eligibleRun`: the run the app's `eligible` hint was sent with; it says nothing about the chat's
  * later runs. */
+/** `cardRun`: the run the app's `onCard` hint names, already on the phone's card. */
 /** `sentAt`: when the row's last event went out; `stepTimer` holds a step change until `stepGap` has passed since. */
-type Target = { key: string; device: Device; follow: ActivityFollow; run?: Run; eligibleRun?: Run; announced: boolean; timer?: ReturnType<typeof setTimeout>; cap?: ReturnType<typeof setTimeout>; stepTimer?: ReturnType<typeof setTimeout>; sentAt?: number; queue: Promise<unknown> };
+type Target = { key: string; device: Device; follow: ActivityFollow; run?: Run; eligibleRun?: Run; cardRun?: Run; announced: boolean; timer?: ReturnType<typeof setTimeout>; cap?: ReturnType<typeof setTimeout>; stepTimer?: ReturnType<typeof setTimeout>; sentAt?: number; queue: Promise<unknown> };
 type Clock = { now: () => number; later: typeof setTimeout; cancel: typeof clearTimeout; threshold: number; settle: number; quick: number; window: number; cap: number; grace: number; stepGap: number };
 /** Long mode, by time alone: a run shows once it has worked `threshold` seconds and still works
  * `settle` seconds after the person left, so an ordinary turn that ends soon after gets only its
@@ -80,9 +82,10 @@ export class Activities {
         old.device = device;
         old.follow = follow;
         if (follow.currentRun && (!old.run || (old.run.ended && !old.run.turns.has(follow.currentRun.id) && follow.currentRun.startedAt >= old.run.startedAt))) {
-          this.start(follow.sessionKey, follow.currentRun.id, follow.currentRun.startedAt);
+          this.start(follow.sessionKey, follow.currentRun.id, follow.currentRun.startedAt, false);
         }
         old.eligibleRun = hinted(follow, old.run);
+        old.cardRun = carded(follow, old.run);
         this.qualify(old);
         continue;
       }
@@ -90,12 +93,13 @@ export class Activities {
       this.targets.set(key, target);
       let run = this.runs.get(follow.sessionKey);
       if (!run && follow.currentRun) {
-        run = { ...follow.currentRun, native: follow.currentRun.id, turns: new Set([follow.currentRun.id]), seenAt: this.time.now(), eligible: false, pending: this.waits.get(follow.sessionKey)?.ids ?? new Set(), ended: false, held: false };
+        run = { ...follow.currentRun, native: follow.currentRun.id, turns: new Set([follow.currentRun.id]), seenAt: this.time.now(), eligible: false, pending: this.waits.get(follow.sessionKey)?.ids ?? new Set(), ended: false, held: false, observed: false };
         this.runs.set(follow.sessionKey, run);
       }
       run ??= this.heldForHelpers(follow.sessionKey);
       target.run = run;
       target.eligibleRun = hinted(follow, run);
+      target.cardRun = carded(follow, run);
       this.qualify(target);
     }
   }
@@ -113,7 +117,8 @@ export class Activities {
       this.runs.delete(key);
     }
   }
-  start(session: string, id: string, startedAt = this.time.now()) {
+  /** `observed`: false for a run only the app's registration names. */
+  start(session: string, id: string, startedAt = this.time.now(), observed = true) {
     if (!session || !id || this.closed || ![...this.targets.values()].some(t => t.follow.sessionKey === session)) return;
     if (this.resume(session, id)) return;
     let run = this.runs.get(session);
@@ -122,7 +127,7 @@ export class Activities {
       this.forgetWaits(session);
       this.time.cancel(run.grace);
     }
-    run = { id, native: id, turns: new Set([id]), startedAt, seenAt: this.time.now(), eligible: false, pending: this.waits.get(session)?.ids ?? new Set(), ended: false, held: false };
+    run = { id, native: id, turns: new Set([id]), startedAt, seenAt: this.time.now(), eligible: false, pending: this.waits.get(session)?.ids ?? new Set(), ended: false, held: false, observed };
     this.runs.set(session, run);
     for (const target of this.targets.values()) if (target.follow.sessionKey === session) {
       this.clear(target);
@@ -141,9 +146,18 @@ export class Activities {
     run.native = id;
     if (run.turns.size < 64) run.turns.add(id);
     run.held = false;
+    run.observed = true;
     this.time.cancel(run.grace);
     for (const target of this.targets.values()) if (target.run === run) this.qualify(target);
     return true;
+  }
+  /** Any event of one of the chat's turns: a run the app's registration seeded is one this plugin
+   * now hears, so a card the phone started for it can move at once. */
+  observe(session: string, id: string) {
+    const run = this.runs.get(session);
+    if (!run || run.observed || run.ended || !run.turns.has(id)) return;
+    run.observed = true;
+    for (const target of this.targets.values()) if (target.run === run) this.qualify(target);
   }
   progress(session: string, id: string) {
     const run = this.runs.get(session);
@@ -228,7 +242,7 @@ export class Activities {
     const helpers = this.helpers.get(session);
     if (!helpers?.ids.size) return undefined;
     const id = `helpers\n${session}\n${helpers.since}`;
-    const run: Run = { id, native: id, turns: new Set([id]), startedAt: helpers.since, seenAt: helpers.since, eligible: true, pending: this.waits.get(session)?.ids ?? new Set(), ended: false, held: true };
+    const run: Run = { id, native: id, turns: new Set([id]), startedAt: helpers.since, seenAt: helpers.since, eligible: true, pending: this.waits.get(session)?.ids ?? new Set(), ended: false, held: true, observed: true };
     this.runs.set(session, run);
     return run;
   }
@@ -302,13 +316,16 @@ export class Activities {
     const manual = follow.mode === "manual" && !!follow.currentRun && run.turns.has(follow.currentRun.id);
     if (follow.mode === "manual" && !manual) return;
     if (!manual && !follow.backgrounded) return;
+    // The phone already shows this run on its card, and this plugin hears the run itself: it
+    // moves now, while the person is away. A run known only from the registration may have ended.
+    const card = !manual && target.cardRun === run && run.observed;
     const awayAt = this.away.get(target.device.id) ?? this.time.now();
-    if (!manual && run.seenAt > awayAt + this.time.window) return;
+    if (!manual && !card && run.seenAt > awayAt + this.time.window) return;
     // A helper, a spawn or the app's hint for this run says it's long already; time decides the rest.
     const early = run.eligible || (follow.eligible && target.eligibleRun === run);
     const away = this.time.now() - awayAt;
     const remaining = early ? this.time.quick - away : Math.max(this.time.threshold - (this.time.now() - run.startedAt), this.time.settle - away);
-    if (!manual && remaining > 0) {
+    if (!manual && !card && remaining > 0) {
       target.timer = this.time.later(() => { if (this.targets.get(target.key) === target && target.run === run) this.qualify(target); }, remaining * 1000);
       target.timer.unref?.();
       return;
@@ -378,6 +395,12 @@ export class Activities {
 function hinted(follow: ActivityFollow, run: Run | undefined): Run | undefined {
   if (!follow.eligible || !run) return undefined;
   return (follow.currentRun ? run.turns.has(follow.currentRun.id) : run.held) ? run : undefined;
+}
+
+/** The run an `onCard` hint speaks for: in long mode, only the one its `currentRun` names, whose
+ * card the phone started and the relay took. Never the chat's later runs. */
+function carded(follow: ActivityFollow, run: Run | undefined): Run | undefined {
+  return follow.onCard && follow.mode === "long" && follow.currentRun && run?.turns.has(follow.currentRun.id) ? run : undefined;
 }
 
 /** `stepOnly`: an update that changes only the step, which the next step or phase change makes

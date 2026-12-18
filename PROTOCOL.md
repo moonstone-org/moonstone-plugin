@@ -83,7 +83,7 @@ Content-Type: application/json
 
 Send a `User-Agent` of your own on this and the activity route. Cloudflare sits in front of Moonstone's forwarder and refuses some libraries' defaults, Python's `Python-urllib/3.x` among them, with a 403 (`error code: 1010`) that never reaches the forwarder.
 
-The forwarder accepts a sealed body of exactly 2867 base64url characters and nothing else, so nothing a sender writes reaches a screen. Live Activity events (`/v1/activity/<id>`) have 60 a minute of their own, so a busy card never costs an alert. It allows 60 pushes a minute per device, counted after the token check, so nobody else can spend a device's allowance. It keeps the token only as a hash. It keeps no record of a delivery: nothing in storage or logs, failures included. It sends an alert to Apple as "Moonstone / New notification" with `mutable-content`, and a silent push as a background push at priority 5. The sealed body and device id ride beside them, untouched.
+The forwarder accepts a sealed body of exactly 2867 base64url characters and nothing else, so nothing a sender writes reaches a screen. Live Activity events (`/v1/activity/<id>`) have 60 a minute of their own, so a busy card never costs an alert. It allows 60 pushes a minute per device, counted after the token check, so nobody else can spend a device's allowance. It keeps the token only as a hash. It keeps no record of a delivery in storage or logs, failures included. For ten minutes after Apple takes an alert, it keeps a hash of the device id and sealed body in the Cloudflare location's own cache, so the same body sent again isn't shown twice (below). It sends an alert to Apple as "Moonstone / New notification" with `mutable-content`, and a silent push as a background push at priority 5. The sealed body and device id ride beside them, untouched.
 
 | Answer | Meaning | Plugin does |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ The forwarder accepts a sealed body of exactly 2867 base64url characters and not
 | 502 | APNs refused, failed or didn't answer within 4 seconds | Retries once |
 | None | A timeout or a dropped connection | Retries once |
 
-A plugin waits at least 5 seconds for an answer. A retry sends the same sealed body and `seq`, so if the first did reach the device, the second can't open there and shows as a bare "Moonstone / New notification": a rare extra alert, traded for one that would otherwise be lost.
+A plugin waits at least 5 seconds for an answer. A retry sends the same sealed body and `seq`. When Apple took the first, the forwarder answers the retry 200 without sending it again, so the device shows one alert. The check is best effort: it holds within one Cloudflare location, and only once the first got Apple's answer. A retry that still reaches the device can't open there and shows as a bare "Moonstone / New notification": a rare extra alert, traded for one that would otherwise be lost.
 
 ## Health
 
@@ -108,6 +108,7 @@ A plugin answers its status call (OpenClaw `moonstone.notifications.status`, Her
   "version": "0.9.0",
   "protocol": 2,
   "liveActivities": 2,
+  "localActivities": 1,
   "mutes": 1,
   "channelRequests": 1,
   "listening": { "approvals": true, "questions": true },
@@ -138,7 +139,7 @@ Resolve via `plugin.approval.resolve`. An `allow-always` decision also asks the 
 A plugin applies these, where `rest` is the session key after `agent:<agent>:`:
 
 - On OpenClaw, replies alert in ordinary chats (`moonstone-app-`), personal main chats (`moonstone-main-<id>` from 0.14.0), older chats (`ios-native-`), chats an agent opens (`dashboard:`) and their guest sessions. See `test-vectors/session-keys.json` for the shared examples. On Hermes, a `moonstone` platform or creator and legacy `ios-native-` IDs alert. In a Desktop chat created elsewhere, Hermes plugin 0.17.0 also alerts when `ctx.turn_client()` identifies Moonstone as the sender of this turn. Other turns in that chat refresh silently. A `dashboard:` prefix alone does not identify a Moonstone chat.
-- A reply in `main`, or where `rest` ends `:heartbeat` or starts `cron:` or `subagent:`, sends nothing.
+- A reply in `main`, or where `rest` ends `:heartbeat` or starts `cron:` or `subagent:`, sends nothing. Neither does a Hermes helper's finished turn (platform `subagent`, from Hermes plugin 0.19.1), whichever chat started it. In a Moonstone-created Hermes chat (or legacy `ios-native-` chat outside stateless `api_server`), a completed turn that handed work off to a background helper (`post_tool_call` `delegate_task` with `status: "dispatched"`, `mode: "background"`) downgrades from `reply` to a silent `refresh` so each delegation alerts once, when the follow-up turn returns with the result (compromise: a mixed turn that both answers part of a prompt and starts a background helper stays quiet until that follow-up turn lands; a Desktop-created chat that only alerted via `ctx.turn_client()` stays audible on Turn 1 because Hermes clears `turn_client()` on automation turns, and failed turns, synchronous fallbacks, and helpers' approvals and questions still alert).
 - On OpenClaw, an automation's post (a message committed with `openclawAutomation`) counts as a reply in the chat it was posted to, by these same rules, once per message. A job that runs inside the chat alerts with its run's end instead: from OpenClaw 2026.11.10 the copy of its result that follows sends nothing, unless the run ended without a reply.
 - A reply anywhere else is a `refresh`, so a device following that session can read it in the background.
 - A pending approval or question can alert from any session under [Requests from other channels](#requests-from-other-channels).
@@ -221,6 +222,8 @@ Plugin version 0.3.0 advertises `liveActivities: 2` in status. The registration 
 ```
 
 `trackingID` is a UUID; an entry missing from the next registration ends its row as stopped, and a replaced tracking id is a new target. Entries qualify, update and end independently. `currentRun` is optional and seeds an already running native turn. Hermes requires the actual `turn_id`, not its transcript row id. `manual` starts immediately for that explicit current run only. `long` starts while backgrounded once a run has worked 60 seconds and the device has been backgrounded for 15, counted on the gateway's clock from when the plugin first heard any of the device's entries say `backgrounded: true` (an entry added or replaced meanwhile keeps that time); a run the plugin first learned of more than 120 seconds after that never qualifies until the device registers foreground and then backgrounded again. OpenClaw can qualify earlier, skipping the 60 seconds and shortening the 15 to 5 (from 0.4.7; skipping both before), from a native subagent event, an explicit sessions_spawn tool, or the app's `eligible` hint (a working helper, or progress-card steps or a background task from the live run), which applies only to the run its `currentRun` names, or, with none named, to a row held for the session's helpers; never to the session's later runs. Ordinary tools never qualify early. Hermes uses the time rule alone, ignoring early-eligibility hints. From Hermes plugin 0.10.1, long mode requires a lifecycle start even when a registration carries a currentRun hint. Unrelated sessions never qualify. Updating backgrounded or eligible can qualify an observed run. A terminal run stays terminal; a later native run can qualify in long mode.
+
+From plugin 0.15.0 (Hermes 0.20.0), status also advertises `localActivities: 1`, and a `long` entry can add `"onCard": true` with its `currentRun`: the phone already started a Live Activity for this `trackingID` and the relay accepted it. While backgrounded, that run's row then starts at once, without the 60 seconds, the 15 or the 120-second window, and goes on with the ordinary steps, Needs you and end. It speaks for that run only, never the session's later runs, and only once the plugin hears the run itself: OpenClaw needs one of the run's own events (a registration-seeded run waits for one), Hermes binds it, once per `currentRun` id, to the lifecycle turn it observes working when the hint arrives, since that turn's id differs from the app's; with none, the hint binds to nothing. An ended, unobserved or unrelated run gets no event from it, and a run that ends before the plugin hears it leaves the phone's card to the app and relay. A foreground entry, a `manual` entry, or one without `currentRun` ignores it. Send it only to a plugin advertising `localActivities: 1`: older ones refuse the registration.
 
 The plugin derives `runID` as lowercase SHA256 hex of the UTF-8 native id. It forwards to the fixed origin's `/v1/activity/<deviceID>` with the existing forward bearer token, independently of the sealed route:
 

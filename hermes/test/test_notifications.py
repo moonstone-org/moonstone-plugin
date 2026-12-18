@@ -244,6 +244,104 @@ class RoutingTests(unittest.TestCase):
                     self.assertEqual(alert["kind"], "refresh")
                     self.assertNotIn("body", alert)
 
+    def test_a_helper_finishing_in_a_moonstone_chat_alerts_nobody(self):
+        # A helper runs as platform `subagent` in a copy of its parent turn's context, so it reads
+        # its parent chat's creator. Only the parent's own reply alerts.
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True,
+                                                                         return_value={"name": "moonstone"}):
+            ctx = SimpleNamespace(profile_name="writer", current_cron_execution=lambda: None,
+                                  turn_client=lambda: {"name": "moonstone"})
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+            for session in ("20261217_173000_ab12cd", "subagent:x"):
+                observer.capture(session_id=session, turn_id="helper", assistant_response="Found it", platform="subagent")
+                observer.ended(session_id=session, turn_id="helper", completed=True, platform="subagent")
+            observer.ended(session_id="subagent:x", turn_id="legacy", completed=True, platform="moonstone")
+            submit.assert_not_called()
+            observer.capture(session_id="local-chat", turn_id="t", assistant_response="Here's the summary", platform="local")
+            observer.ended(session_id="local-chat", turn_id="t", completed=True, platform="local")
+            self.assertEqual((submit.call_args.args[0]["kind"], submit.call_args.args[0]["body"]), ("reply", "Here's the summary"))
+
+    def test_a_turn_that_dispatches_a_background_helper_sends_silent_refresh_not_reply(self):
+        dispatched = json.dumps({
+            "status": "dispatched", "mode": "background", "count": 1,
+            "delegation_id": "deleg_1", "goals": ["Check prices"],
+        })
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True,
+                                                                         return_value={"name": "moonstone"}):
+            ctx = SimpleNamespace(profile_name="writer", current_cron_execution=lambda: None,
+                                  turn_client=lambda: {"name": "moonstone"})
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+
+            # Turn 1 hands off to a background helper (even if compression rotates session_id mid-turn): silent refresh.
+            observer.tool_finished(tool_name="delegate_task", result=dispatched, session_id="seg-1", turn_id="t1")
+            observer.capture(session_id="seg-2", turn_id="t1", assistant_response="Started a helper.", platform="local")
+            observer.ended(session_id="seg-2", turn_id="t1", completed=True, platform="local")
+            alert = submit.call_args.args[0]
+            self.assertEqual(alert["kind"], "refresh")
+            self.assertNotIn("body", alert)
+            self.assertNotIn("title", alert)
+
+            # Turn 2 returns with the helper's result: normal reply alert.
+            observer.capture(session_id="seg-2", turn_id="t2", assistant_response="Here are the results.", platform="local")
+            observer.ended(session_id="seg-2", turn_id="t2", completed=True, platform="local")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["body"]), ("reply", "Here are the results."))
+
+            # Synchronous fallback, control action, or error still alerts on Turn 1.
+            for idx, payload in enumerate((
+                json.dumps({"results": [{"status": "completed", "summary": "Done"}]}),
+                json.dumps({"subagents": []}),
+                json.dumps({"error": "pool full"}),
+            )):
+                tid = f"sync-{idx}"
+                observer.tool_finished(tool_name="delegate_task", result=payload, session_id="seg-2", turn_id=tid)
+                observer.capture(session_id="seg-2", turn_id=tid, assistant_response=f"Reply {idx}", platform="local")
+                observer.ended(session_id="seg-2", turn_id=tid, completed=True, platform="local")
+                alert = submit.call_args.args[0]
+                self.assertEqual((alert["kind"], alert["body"]), ("reply", f"Reply {idx}"))
+
+            # A failed turn still alerts even after dispatching.
+            observer.tool_finished(tool_name="delegate_task", result=dispatched, session_id="seg-2", turn_id="t-fail")
+            observer.capture(session_id="seg-2", turn_id="t-fail", assistant_response="Something broke.", platform="local")
+            observer.ended(session_id="seg-2", turn_id="t-fail", completed=False, failed=True, platform="local")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["body"]), ("reply", "Something broke."))
+
+            # Stateless api_server never wakes a follow-up turn, so Turn 1 keeps alerting there.
+            observer.tool_finished(tool_name="delegate_task", result=dispatched, session_id="ios-native-api", turn_id="t-api")
+            observer.capture(session_id="ios-native-api", turn_id="t-api", assistant_response="Dispatched.", platform="api_server")
+            observer.ended(session_id="ios-native-api", turn_id="t-api", completed=True, platform="api_server")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["body"]), ("reply", "Dispatched."))
+
+            # Missing turn_id falls back to session_id, and interrupted turns clean up their flag.
+            observer.tool_finished(tool_name="delegate_task", result=dispatched, session_id="no-turn-chat", turn_id=None)
+            observer.ended(session_id="no-turn-chat", turn_id=None, interrupted=True, platform="local")
+            observer.capture(session_id="no-turn-chat", turn_id=None, assistant_response="Later answer", platform="local")
+            observer.ended(session_id="no-turn-chat", turn_id=None, completed=True, platform="local")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["body"]), ("reply", "Later answer"))
+
+        # A Desktop-created chat only alerts via ctx.turn_client(), which Hermes clears on
+        # automation wakes (Turn 2): keep Turn 1 audible so both turns are never silenced.
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True, return_value=None):
+            ctx = SimpleNamespace(profile_name="writer", current_cron_execution=lambda: None,
+                                  turn_client=lambda: {"name": "moonstone"})
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+            observer.tool_finished(tool_name="delegate_task", result=dispatched, session_id="desktop-chat", turn_id="dt1")
+            observer.capture(session_id="desktop-chat", turn_id="dt1", assistant_response="Started a helper.", platform="desktop")
+            observer.ended(session_id="desktop-chat", turn_id="dt1", completed=True, platform="desktop")
+            alert = submit.call_args.args[0]
+            self.assertEqual((alert["kind"], alert["body"]), ("reply", "Started a helper."))
+            ctx.turn_client = lambda: None
+            observer.capture(session_id="desktop-chat", turn_id="dt2", assistant_response="Helper result.", platform="desktop")
+            observer.ended(session_id="desktop-chat", turn_id="dt2", completed=True, platform="desktop")
+            alert = submit.call_args.args[0]
+            self.assertEqual(alert["kind"], "refresh")
+
     def test_followed_desktop_chat_alerts_only_for_the_turn_from_moonstone(self):
         with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", return_value=None):
             ctx = SimpleNamespace(profile_name="default", current_cron_execution=lambda: None)
@@ -416,6 +514,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 headers = {"Authorization": "Bearer test-profile-key"}
                 result = (await (await client.get("/v1/moonstone/status", headers=headers)).json())
                 self.assertEqual(result["liveActivities"], 2)
+                self.assertEqual(result["localActivities"], 1)
                 self.assertEqual(result["channelRequests"], 1)
                 self.assertEqual(result["routineInbox"], 1)
                 self.assertEqual((await client.post(endpoint, json={"v": 9}, headers=headers)).status, 400)
@@ -460,6 +559,7 @@ class DashboardRegistrationTests(unittest.IsolatedAsyncioTestCase):
                     service.delivery.deliveries = {device["id"]: {"seq": 42, "status": 200, "at": 123}}
                     result = (await client.get("/status")).json()
                     self.assertEqual(result["liveActivities"], 2)
+                    self.assertEqual(result["localActivities"], 1)
                     self.assertEqual(result["channelRequests"], 1)
                     self.assertEqual(result["version"], plugin.VERSION)
                     self.assertEqual(result["devices"][0]["delivery"]["seq"], 42)
@@ -470,10 +570,10 @@ class DashboardRegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(service.devices.all(), [])
                     # The dashboard loads calls by path outside the plugin package.
                     with patch.object(api, "hermes_home", return_value=home):
-                        value = {"session": "s1", "call": "c1", "row": 42}
+                        value = {"session": "s1", "call": "c1", "entry": "e1", "person": True, "text": "Hi", "at": 10.0}
                         self.assertEqual((await client.post("/calls/record", json=value)).json(), {"added": True})
                         record = (await client.get("/calls/record?session=s1")).json()
-                        self.assertEqual(record["consults"], [{"call": "c1", "row": 42}])
+                        self.assertEqual(record["lines"], [{"call": "c1", "entry": "e1", "person": True, "text": "Hi", "at": 10.0}])
             service.close()
 
 

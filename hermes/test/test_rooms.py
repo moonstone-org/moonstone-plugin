@@ -199,7 +199,7 @@ class BotRoomHookSuppressionTests(unittest.TestCase):
                 self.assertEqual(wakes, ["", "request.opened"])
 
                 status = notifications.status()
-                self.assertEqual(status["version"], "0.19.0")
+                self.assertEqual(status["version"], "0.20.0")
                 self.assertEqual(status["groupRooms"], 1)
             finally:
                 notifications.close()

@@ -483,6 +483,62 @@ class ActivityTests(unittest.TestCase):
             [("start", hashlib.sha256(b"second-native").hexdigest(), second_start, "needsYou")],
         )
 
+    def card(self, stream_id, **fields):
+        self.device["activities"][0].update(onCard=True, currentRun={"id": stream_id, "startedAt": self.clock.now}, **fields)
+        self.devices.change(device=self.device)
+        self.activities.sync()
+
+    def test_card_started_on_the_phone_moves_at_once_for_the_observed_turn_only(self):
+        self.activities.threshold, self.activities.settle, self.activities.window = 60, 15, 120
+        with self.assertRaises(ValueError):
+            activity_registration(dict(follow(), onCard="yes"))
+        self.assertTrue(activity_registration(dict(follow(), onCard=True))["onCard"])
+        # Hermes gives the dashboard stream and the lifecycle hooks different IDs.
+        self.background(False)
+        self.activities.start(SESSION, "native")
+        self.clock.tick(1)
+        self.card("stream", backgrounded=False)
+        self.clock.tick(1)
+        self.assertEqual(self.events, [], "in the foreground the card waits like any long follow")
+        self.background(True)
+        self.assertEqual([(e["event"], e["phase"], e["runID"]) for e in self.events],
+                         [("start", "working", hashlib.sha256(b"native").hexdigest())], "no minute, no 15 seconds")
+        self.activities.human(SESSION, "question")
+        self.assertEqual(self.events[-1]["phase"], "needsYou")
+        self.activities.end(SESSION, "native", "replied")
+        self.assertEqual((self.events[-1]["event"], self.events[-1]["phase"]), ("end", "replied"))
+        # The registration still carries the hint: the chat's next turn waits for the time rule.
+        count = len(self.events)
+        self.activities.start(SESSION, "later")
+        self.clock.tick(59)
+        self.assertEqual(len(self.events), count, "a later turn never inherits the card's hint")
+        self.clock.tick(1)
+        self.assertEqual((self.events[-1]["event"], self.events[-1]["runID"]), ("start", hashlib.sha256(b"later").hexdigest()))
+        self.activities.end(SESSION, "later", "replied")
+
+    def test_card_hint_needs_an_observed_working_turn(self):
+        self.activities.threshold, self.activities.settle, self.activities.window = 60, 15, 120
+        # Nothing observed: no run to move, and none is made from the hint.
+        self.card("stream")
+        self.clock.tick(30)
+        self.assertEqual(self.events, [])
+        # A turn ended before the hint arrived stays ended; the hint isn't kept for the next one.
+        self.activities.start(SESSION, "ended")
+        self.activities.end(SESSION, "ended", "replied")
+        self.card("stream-2")
+        self.activities.start(SESSION, "next")
+        self.clock.tick(59)
+        self.assertEqual(self.events, [])
+        self.clock.tick(1)
+        self.assertEqual(self.events[-1]["runID"], hashlib.sha256(b"next").hexdigest())
+        self.activities.end(SESSION, "next", "replied")
+        # Unrelated sessions never qualify.
+        self.activities.start("agent:default:other", "unrelated")
+        self.card("stream-3")
+        self.clock.tick(1)
+        self.assertEqual(len(self.events), 2)
+        self.activities.end("agent:default:other", "unrelated", "replied")
+
     def test_manual_seed_does_not_start_automatic_activity_on_another_device(self):
         _, manual_device = recipient()
         manual_device.update(id="manual-device", forwarder="http://127.0.0.1:1/v1/forward/manual-device")
@@ -545,8 +601,11 @@ class HookTests(unittest.TestCase):
                     service.devices.change(device=device)
                     self.assertEqual(invoke("pre_llm_call", session_id="ios-native-test", turn_id=turn), [None])
                     self.assertIn(service.cron.before_tool, hooks["pre_tool_call"])
+                    self.assertIn(service.tool_finished, hooks["post_tool_call"])
                     self.assertEqual(invoke("pre_tool_call", session_id="ios-native-test", turn_id=turn,
                                             tool_name="terminal", tool_call_id="one", args={"command": "echo safe"}), [None, None])
+                    self.assertEqual(invoke("post_tool_call", session_id="ios-native-test", turn_id=turn,
+                                            tool_name="delegate_task", result='{"results":[]}'), [None, None])
                     service.delivery.pending.join()
                     self.assertEqual(post.call_args.args[1]["event"], "start")
                     invoke("on_human_input_request", kind="approval", session_id="new-compression-segment", session_key="ios-native-test", request_id="approval", prompt="private command")
