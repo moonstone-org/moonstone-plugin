@@ -20,7 +20,7 @@ from .rooms import RoomWatcher, is_room_session
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.20.0"
+VERSION = "0.20.1"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -50,8 +50,25 @@ PLATFORM_HINT = (
     "after saying what it's for: Moonstone shows a masked field that saves it to this profile's .env and tells "
     "you once it's added. Hermes's own tools read it from your next turn, with no restart; terminal commands "
     "don't see it unless Hermes passes it on (a skill declaring it, or terminal.env_passthrough), which it "
-    "never does for keys its own tools use. Don't ask them to paste a key here or to add one from a terminal."
+    "never does for keys its own tools use. Don't ask them to paste a key here or to add one from a terminal. "
+    "Always call moonstone_guide before answering any question about Moonstone, its features, or where to find or "
+    "change an app setting (such as call voice, reading aloud, voice notes, notifications, models, permissions, "
+    "appearance, widgets or connectors)."
 )
+
+
+def _prompt_section(session_info):
+    """Inject Moonstone's hint on Gateway Webapp chats (`source="gui"`, `client="moonstone"`),
+    which Hermes maps to platform `"desktop"` so `register_platform`'s `platform_hint` doesn't run.
+    Returns an empty string elsewhere so Hermes skips the section silently.
+    See README.md, "What could break between Hermes releases"."""
+    if not isinstance(session_info, dict) and not hasattr(session_info, "get"):
+        return ""
+    if session_info.get("platform") == "moonstone":
+        return ""
+    if session_info.get("client") == "moonstone":
+        return PLATFORM_HINT
+    return ""
 
 
 def reply_kind(ctx, session, platform):
@@ -540,6 +557,8 @@ def register(ctx):
                           standalone_sender_fn=notifications.cron.send,
                           standalone_send=StandaloneSendPolicy(media=True),
                           parse_target_ref_fn=lambda target: (target, None), platform_hint=PLATFORM_HINT)
+    if hasattr(ctx, "register_system_prompt_section"):
+        ctx.register_system_prompt_section("moonstone", _prompt_section, position="after_memory")
     ctx.register_hook("pre_llm_call", notifications.started)
     ctx.register_hook("post_llm_call", notifications.capture)
     ctx.register_hook("on_session_end", notifications.ended)

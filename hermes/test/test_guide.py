@@ -6,7 +6,7 @@ if __package__:
     from . import test_notifications  # noqa: F401
 else:
     import test_notifications  # noqa: F401
-from moonstone_test_plugin import PLATFORM_HINT, guide
+from moonstone_test_plugin import PLATFORM_HINT, _prompt_section, guide
 
 
 class Context:
@@ -25,7 +25,13 @@ class GuideTest(unittest.TestCase):
         self.assertEqual((tool["name"], tool["toolset"], tool["schema"]["name"]), ("moonstone_guide", "moonstone", "moonstone_guide"))
         text = tool["handler"]({})
         self.assertTrue(text.startswith("# Moonstone, for agents"))
-        self.assertIn('## How this guide works', text)
+        self.assertIn("## How this guide works", text)
+        self.assertIn("\n## Hermes\n", text)
+        self.assertIn("\n## External docs\n", text)
+        self.assertNotIn("\n## OpenClaw\n", text)
+        self.assertNotIn("show_widget", text)
+        self.assertNotIn("moonstone_request_permissions", text)
+        self.assertNotIn("\n\n\n", text)
         self.assertIn("Moonstone Plugin 9.9.9", text)
 
     def test_hermes_agents_get_the_inline_preview_format_in_both_entry_points(self):
@@ -34,6 +40,20 @@ class GuideTest(unittest.TestCase):
             self.assertIn('outside code', instructions)
             self.assertIn('actual path', instructions)
             self.assertIn('data-hermes-send', instructions)
+        self.assertIn("moonstone_guide", PLATFORM_HINT)
+
+    def test_prompt_section_injects_hint_for_gateway_webapp_moonstone_chats_only(self):
+        self.assertEqual(_prompt_section({"platform": "desktop", "client": "moonstone"}), PLATFORM_HINT)
+        self.assertEqual(_prompt_section({"platform": "moonstone", "client": "moonstone"}), "")
+        self.assertEqual(_prompt_section({"platform": "desktop", "client": "desktop"}), "")
+        self.assertEqual(_prompt_section({"platform": "telegram", "client": ""}), "")
+        self.assertEqual(_prompt_section(None), "")
+
+    def test_strip_section_drops_only_requested_section_and_respects_fences(self):
+        sample = "# Title\r\n\r\n## Shared\r\n\r\nKeep.\r\n\r\n## Drop\r\n\r\n```md\r\n## KeepNext\r\n```\r\n\r\n### Sub\r\n\r\nGone.\r\n\r\n## KeepNext\r\n\r\nStill here.\r\n"
+        self.assertEqual(guide.strip_section(sample, "Drop"), "# Title\n\n## Shared\n\nKeep.\n\n## KeepNext\n\nStill here.")
+        self.assertEqual(guide.strip_section(sample, "KeepNext"), "# Title\n\n## Shared\n\nKeep.\n\n## Drop\n\n```md\n## KeepNext\n```\n\n### Sub\n\nGone.")
+        self.assertEqual(guide.strip_section(sample, "Missing"), sample.replace("\r\n", "\n").rstrip())
 
     def test_ships_the_same_guide_as_the_openclaw_plugin(self):
         here = Path(guide.__file__).parent

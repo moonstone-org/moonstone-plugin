@@ -21,7 +21,7 @@ import { registerFeedback } from "./feedback.js";
 import { registerPermissions } from "./permissions.js";
 import { registerBrowserPointer } from "./browser-pointer.js";
 
-const VERSION = "0.15.0";
+const VERSION = "0.15.1";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;

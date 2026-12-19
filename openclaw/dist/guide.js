@@ -11,7 +11,7 @@ const candidates = [new URL("../guide.md", import.meta.url), new URL("../../guid
 
 export const guideToolName = "moonstone_guide";
 
-export const guideDescription = "What the person can do with you in Moonstone, the iPhone, iPad and Mac app they are chatting with you in, and how to set each thing up. Call it when they ask what you can do here or how Moonstone works, and when they want you to use a service you have no tools for yet, before answering.";
+export const guideDescription = "Reference for Moonstone (the iPhone, iPad and Mac app the person is chatting with you in): features, where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, appearance, widgets, connectors), and in-app links. Always call this before answering any question about Moonstone, its features, where to find or change an app setting (such as call voice, notifications, or connecting a service), what you can do here, or when the user wants a service or capability you have no tools for.";
 
 /** The first OpenClaw whose agents add an online service and start its sign-in from a chat (the
  * `openclaw` tool's `connectMcpServer`, a server's `connect` tool), which the guide's Connectors
@@ -25,10 +25,42 @@ export function readGuide()         {
   return readFileSync(file, "utf8");
 }
 
+/** Drops one `## <heading>` section (to the next `#`/`##` heading) so each plugin serves only its
+ * own backend automatically without asking the model for a parameter. */
+export function stripSection(markdown        , heading        )         {
+  const lines = markdown.replace(/\r\n/gu, "\n").split("\n");
+  const out           = [];
+  let skipping = false;
+  let fence                = null;
+  for (const line of lines) {
+    if (fence) {
+      if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`, "u").test(line)) fence = null;
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (open && (open[1][0] === "~" || !open[2].includes("`"))) fence = open[1];
+    }
+    if (!fence && /^#{1,2} /u.test(line)) {
+      const wasSkipping = skipping;
+      skipping = line.trimEnd() === `## ${heading}`;
+      if (skipping) {
+        // Keep one blank line between surrounding sections once the removed section is gone.
+        while (out.length && out[out.length - 1] === "") out.pop();
+        continue;
+      }
+      if (wasSkipping && out.length && out[out.length - 1] !== "") out.push("");
+    }
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n").trimEnd();
+}
+
 /** The guide, then what's true on this gateway right now: which Moonstone devices share with agents. */
 export function registerGuideTool(api                                                     , version        )       {
   api.registerTool(() => [{
     name: guideToolName, label: guideToolName, description: guideDescription,
+    // Keep the guide directly model-visible under OpenClaw's Tool Search and Codex deferral so
+    // any agent sees it when asked about Moonstone settings or features (DEV-1086).
+    catalogMode: "direct-only",
     parameters: { type: "object", properties: {}, additionalProperties: false }                              ,
     async execute() {
       const openclaw = api.runtime?.version;
@@ -44,7 +76,7 @@ export function registerGuideTool(api                                           
       } catch {
         // The guide still answers without the live line.
       }
-      const text = `${readGuide().trimEnd()}\n\n## On this gateway\n\n${lines.join("\n")}\n`;
+      const text = `${stripSection(readGuide(), "Hermes")}\n\n## On this gateway\n\n${lines.join("\n")}\n`;
       return { content: [{ type: "text", text }], details: { version } };
     },
   }], { names: [guideToolName] });
