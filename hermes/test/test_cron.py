@@ -343,6 +343,9 @@ def probe():
         # A fresh plugin instance must recover the accepted result after a restart.
         observer.close()
         store.release_turn(sid, holder)
+        # A restarted process starts without the first instance's prompt section, which Hermes
+        # refuses to register twice.
+        manager._system_prompt_sections.pop('moonstone', None)
         plugin.register(ctx)
         observer = plugin._notifications
         observer.delivery.submit = alerts.append
@@ -496,6 +499,16 @@ def probe():
             assert any('Live chart' in row['content'] for row in last)
             assert any(f'[Image attached at: {image}]' in row['content'] for row in last)
             assert not any("Couldn't deliver" in row['content'] for row in last)
+            # A report past Hermes's 4,000-character cap for adapters that don't split reaches the
+            # chat whole, in one note, on both lanes.
+            report = '\n'.join(f'{n}. Inbox item {n}: ' + ' '.join(['details'] * 12) for n in range(1, 200))
+            assert len(report) > 4000 * 4
+            for lane, adapters in (('live', {Platform('moonstone'): live}), ('standalone', {})):
+                before = len(db.get_messages('moonstone-tip'))
+                assert _deliver_result(dict(job, execution_id=f'long-{lane}'), report, adapters=adapters, loop=loop) is None
+                observer.cron.flush()
+                rows = db.get_messages('moonstone-tip')
+                assert len(rows) == before + 1 and rows[-1]['content'] == report, lane
         finally:
             loop.call_soon_threadsafe(loop.stop)
             runner.join(5)

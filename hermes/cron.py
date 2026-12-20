@@ -503,6 +503,10 @@ def adapter(delivery, config):
     from gateway.platforms.base import BasePlatformAdapter, SendResult
 
     class AppAdapter(BasePlatformAdapter):
+        # A chat note has no length limit. Without this, Hermes's router cuts a cron result past
+        # 4,000 characters (`MAX_PLATFORM_OUTPUT`, `gateway/delivery.py`) and points at a host file.
+        splits_long_messages = True
+
         async def connect(self, *, is_reconnect=False):
             self._mark_connected()
             return True

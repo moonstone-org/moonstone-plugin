@@ -59,7 +59,54 @@ export function automationPostMessage(update: { target?: { sessionKey?: string; 
   const message = update.message;
   if (message?.role !== "assistant" || !message.openclawAutomation || !update.target?.sessionKey) return null;
   if (runs?.repeats(update)) return null;
-  return routeReply(update.target.sessionKey, update.target.agentId, textOf(message));
+  const text = textOf(message);
+  const body = text && isCronAutomation(message.openclawAutomation) ? withoutAutomationJobPrefix(text) : text;
+  return routeReply(update.target.sessionKey, update.target.agentId, body);
+}
+
+function isCronAutomation(automation: any): boolean {
+  return automation?.kind === "cron" || typeof automation?.jobId === "string";
+}
+
+/** Strips OpenClaw 2026.12.15+'s leading `[<job name>]\n` line (`labelCronDeliveryPayloads`),
+ * matching `GatewayMessage.withoutAutomationJobPrefix` in the app. Preserves any leading `[[…]]`
+ * tokens OpenClaw left before the label, allows balanced inner brackets and half-open ranges like
+ * `Ranges [0, 5)`, and keeps Markdown links (`[a](url)`, `[a][b]`) and bare single-line `[label]`
+ * whole. See README.md, "What could break between OpenClaw releases". */
+function withoutAutomationJobPrefix(text: string): string {
+  const leading = text.replace(/^[\uFEFF \t]+/, "");
+  if (!leading.startsWith("[")) return text;
+  const nl = leading.search(/\r?\n/);
+  if (nl < 0) return text;
+  const rawLine = leading.slice(0, nl).trim();
+  const rest = leading.slice(nl).replace(/^(?:\r?\n)+/, "");
+  if (!rest.trim()) return text;
+  const [keptPrefix, line] = splitLeadingDoubleBrackets(rawLine);
+  if (!line.startsWith("[") || !line.endsWith("]") || !isSingleBracketedLabel(line)) return text;
+  if (!line.slice(1, -1).trim()) return text;
+  if (!keptPrefix) return rest;
+  const needsSpace = !/\s$/.test(keptPrefix) && !/^[\s,.;:!?)\]}]/.test(rest);
+  return `${keptPrefix}${needsSpace ? " " : ""}${rest}`;
+}
+
+function splitLeadingDoubleBrackets(line: string): [string, string] {
+  const match = /^(?:[ \t]*\[\[[^\]]*\]\])+/.exec(line)?.[0] ?? "";
+  if (match && line[match.length] === "[") return [match, line.slice(match.length)];
+  return ["", line];
+}
+
+function isSingleBracketedLabel(line: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth < 0) return false;
+      if (depth === 0) return i === line.length - 1;
+    }
+  }
+  return depth >= 0 && line.endsWith("]");
 }
 
 /** Runs a scheduled task starts inside a chat (`sessionTarget: session:<key>`), from their prompt rows

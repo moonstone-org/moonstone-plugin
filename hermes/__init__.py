@@ -15,12 +15,13 @@ except ImportError:
 from .delivery import MAX_REGISTRATION, Delivery, Devices
 from .activity import Activities
 from .cron import CronDelivery, adapter as cron_adapter
+from .device_requests import DeviceRequests
 from .inbox import InboxWatcher
 from .rooms import RoomWatcher, is_room_session
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.20.1"
+VERSION = "0.21.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -241,6 +242,8 @@ class Notifications:
             self.inbox.close()
         if hasattr(self, "cron"):
             self.cron.close()
+        if hasattr(self, "requests"):
+            self.requests.close()
         self.activities.close()
         self.delivery.close()
 
@@ -278,6 +281,8 @@ class Notifications:
     def tool_finished(self, session_id="", turn_id=None, tool_name="", result=None, platform="", session_key="", **_):
         if is_room_session(platform, ctx=self.ctx, session_key=session_key):
             return
+        if hasattr(self, "requests") and isinstance(session_id, str) and session_id:
+            self.requests.finished(session_id, self._activity_keys(session_id, session_key), tool_name, result)
         if not _is_background_delegation(tool_name, result):
             return
         if turn_id is not None and turn_id != "":
@@ -541,6 +546,8 @@ def register(ctx):
     notifications = _notifications = Notifications(ctx, devices)
     # on_session_start has no native turn ID in Hermes. pre_llm_call does, before the model runs.
     notifications.cron = CronDelivery(home, notifications.route)
+    # Read per call: a gateway serving several profiles binds each tool call to its profile's home.
+    notifications.requests = DeviceRequests(notifications.route, notifications.activities, get_hermes_home)
     notifications.inbox = InboxWatcher(home, notifications.profile, devices, notifications.delivery.submit_to)
     notifications.rooms = RoomWatcher(
         root, home, notifications.profile, devices,

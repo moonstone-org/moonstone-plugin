@@ -92,6 +92,9 @@ class Activities:
         self._end_seq = 0
         # When Hermes stops waiting on each request that says, by request id, on the plugin's clock.
         self.deadlines = {}
+        # Requests that outlive their turn (a device request, `device_requests.py`): a run that ends
+        # while one waits holds its row at Needs you until the last ends.
+        self.holds = set()
         # When each device was first heard away this time, by device id: a follow added or replaced
         # while it stays away doesn't start the count again.
         self.away = {}
@@ -263,7 +266,19 @@ class Activities:
                         if target["run"] is previous:
                             self._qualify(target)
                 return
-            if previous:
+            # An earlier turn of this chat still holding its row for a device request, under this key
+            # or, after a compression, the segment it began on: it ends as it ended, and the new run
+            # takes over what it waits on.
+            held = {id(run): (key, run) for key, run in self.runs.items()
+                    if "held" in run and not run["ended"] and (key in aliases or key == session or run["aliases"] & aliases)}
+            phases = {}
+            for key, run in held.values():
+                phases[id(run)] = self._retire(run, run.pop("held"))
+                waits = self.waits.pop(key, None) if key != session else None
+                if waits:
+                    waits["timer"].cancel()
+                    self._ensure_waits(session)["ids"].update(waits["ids"])
+            if previous and id(previous) not in held:
                 self._forget_waits(session)
             for alias in aliases:
                 if alias != session and alias in self.runs and (self.runs[alias]["ended"] or self.runs[alias]["id"] == identity):
@@ -286,10 +301,17 @@ class Activities:
             self._watch()
             for target in self.targets.values():
                 if target["follow"]["sessionKey"] not in aliases:
+                    if id(target["run"]) in phases:
+                        # A row following the segment the held turn began on: it ends with that turn.
+                        self._clear(target)
+                        if target["announced"]:
+                            self._emit(target, "end", phases[id(target["run"])])
+                        target["announced"] = False
+                        target.pop("announcedStartedAt", None)
                     continue
                 self._clear(target)
                 if target["announced"]:
-                    self._emit(target, "end", "stopped")
+                    self._emit(target, "end", phases.get(id(target["run"]), "stopped"))
                 target.pop("announcedStartedAt", None)
                 target.update(run=run, announced=False)
                 self._qualify(target)
@@ -366,9 +388,10 @@ class Activities:
         self.refresh.daemon = True
         self.refresh.start()
 
-    def human(self, session, request, resolved=False, wait=None, alternates=()):
+    def human(self, session, request, resolved=False, wait=None, alternates=(), hold=False):
         """A request waiting on the person, or its end. `wait`: the seconds Hermes gives it before it
-        goes ahead without an answer, which the row counts down (`needsYouUntil`)."""
+        goes ahead without an answer, which the row counts down (`needsYouUntil`). `hold`: it outlives
+        the turn, whose end then waits for it (`_hold`)."""
         if self.devices is None:
             return
         self.sync()
@@ -386,6 +409,7 @@ class Activities:
             changed = set()
             if resolved:
                 self.deadlines.pop(request, None)
+                self.holds.discard(request)
                 for key, waits in list(self.waits.items()):
                     if request in waits["ids"]:
                         waits["ids"].remove(request)
@@ -395,17 +419,24 @@ class Activities:
             elif session:
                 waits = self._ensure_waits(session)
                 waits["ids"].add(request)
+                if hold:
+                    self.holds.add(request)
                 if wait:
                     self.deadlines[request] = self.now() + wait
                 if len(waits["ids"]) > 999:
                     self.deadlines.pop(waits["ids"].pop(), None)
                 changed.add(session)
-            changed_runs = []
+            changed_runs, released = [], []
             for key in changed:
                 run = self.runs.get(key)
                 if run and not run["ended"]:
                     run["pending"] = self.waits.get(key, {}).get("ids", set())
-                    changed_runs.append(run)
+                    if "held" in run and not run["pending"] & self.holds:
+                        released.append((key, run))
+                    else:
+                        changed_runs.append(run)
+            for key, run in released:
+                self._finish(key, run, run["held"])
             for target in self.targets.values():
                 if not target["run"] or target["run"]["ended"]:
                     continue
@@ -451,26 +482,57 @@ class Activities:
             else:
                 ending = matches
             for matched_session, run in ending:
-                self._forget_waits(matched_session)
                 if session and session != matched_session:
                     run["aliases"].add(session)
-                if run["ended"]:
-                    continue
-                run["ended"] = True
-                self._end_seq += 1
-                run["endedSeq"] = self._end_seq
-                self.ended_ids.pop(run["id"], None)
-                self.ended_ids[run["id"]] = self.now()
-                if len(self.ended_ids) > 512:
-                    self.ended_ids.pop(next(iter(self.ended_ids)))
-                run["callIDs"].clear()
-                for target in self.targets.values():
-                    if target["run"] is run:
-                        self._clear(target)
-                        if target["announced"]:
-                            self._emit(target, "end", phase)
-                        target["announced"] = False
-                        target.pop("announcedStartedAt", None)
+                if run["ended"] or not self._hold(matched_session, run, phase):
+                    self._finish(matched_session, run, phase)
+
+    def _hold(self, session, run, phase):
+        """A run ending while a request that outlives it waits: its row stays at Needs you, counting
+        down to that request, and ends as `phase` once the last such request ends (`human`). What
+        else waited (a question, an approval) ended with the turn."""
+        waits = self.waits.get(session)
+        held = waits["ids"] & self.holds if waits else set()
+        if not held:
+            return False
+        dropped = waits["ids"] - held
+        for request in dropped:
+            self.deadlines.pop(request, None)
+        waits["ids"].intersection_update(held)
+        run["pending"] = waits["ids"]
+        run["held"] = phase
+        run["stepFields"] = {}
+        if dropped:
+            for target in self.targets.values():
+                if target["run"] is run and target["announced"]:
+                    self._emit_working_update(target)
+        return True
+
+    def _finish(self, session, run, phase):
+        run.pop("held", None)
+        self._forget_waits(session)
+        if run["ended"]:
+            return
+        self._retire(run, phase)
+        for target in self.targets.values():
+            if target["run"] is run:
+                self._clear(target)
+                if target["announced"]:
+                    self._emit(target, "end", phase)
+                target["announced"] = False
+                target.pop("announcedStartedAt", None)
+
+    def _retire(self, run, phase):
+        """Marks `run` ended, for `_finish` and a new run taking a held one's place; returns `phase`."""
+        run["ended"] = True
+        self._end_seq += 1
+        run["endedSeq"] = self._end_seq
+        self.ended_ids.pop(run["id"], None)
+        self.ended_ids[run["id"]] = self.now()
+        if len(self.ended_ids) > 512:
+            self.ended_ids.pop(next(iter(self.ended_ids)))
+        run["callIDs"].clear()
+        return phase
 
     def _later(self, target, delay, callback):
         run = target["run"]
@@ -570,6 +632,11 @@ class Activities:
             waits["timer"].cancel()
             for request in waits["ids"]:
                 self.deadlines.pop(request, None)
+                self.holds.discard(request)
+        # A run held for what it waited on has nothing left to hold it.
+        run = self.runs.get(session)
+        if run is not None and not run["ended"] and "held" in run:
+            self._finish(session, run, run["held"])
             waits["ids"].clear()
 
     @staticmethod

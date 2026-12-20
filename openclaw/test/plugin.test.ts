@@ -97,6 +97,19 @@ test("an automation's post into a chat routes like a reply, and other transcript
     message: { role: "assistant", content: [{ type: "text", text: "Price dropped to €1,890" }], openclawAutomation: { kind: "cron", jobId: "j1" }, ...message },
   });
   assert.deepEqual(automationPostMessage(post("agent:juno:ios-native-1")), { v: 2, kind: "reply", body: "Price dropped to €1,890", sessionKey: "agent:juno:ios-native-1", agentId: "juno" });
+  // From OpenClaw 2026.12.15, committed automation posts open with `[<job name>]\n`.
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[Weekday trip bookings reminder]\n✈️ Reminder: check your trip bookings." }] }))?.body, "✈️ Reminder: check your trip bookings.");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[[Daily] Brief]\nGood morning." }] }))?.body, "Good morning.");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[[Daily Notes]][Morning]\nupdated." }] }))?.body, "[[Daily Notes]] updated.");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[[Daily]]\nGood morning." }] }))?.body, "Good morning.");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[Ranges [0, 5)]\nDone" }] }))?.body, "Done");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[DEV-1109 narration check (nova)]\n[example.com](https://example.com) is a placeholder." }] }))?.body, "[example.com](https://example.com) is a placeholder.");
+  // Without a body after the first line, or when line 1 is markdown rather than a single bracketed label, keep it whole.
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[All good]" }] }))?.body, "[All good]");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[example.com](https://example.com)\nDetails" }] }))?.body, "[example.com](https://example.com)\nDetails");
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { content: [{ type: "text", text: "[a][b]\nDetails" }] }))?.body, "[a][b]\nDetails");
+  // Subagent completions carry openclawAutomation without kind: "cron" or jobId and must not lose leading bracketed lines.
+  assert.equal(automationPostMessage(post("agent:juno:ios-native-1", { openclawAutomation: { kind: "subagent-completion" }, content: [{ type: "text", text: "[Status]\nAll green" }] }))?.body, "[Status]\nAll green");
   assert.equal(automationPostMessage(post("agent:juno:dashboard:ce93"))?.kind, "reply");
   assert.deepEqual(automationPostMessage(post("agent:main:telegram:direct:1:thread:1:7")), { v: 2, kind: "refresh", sessionKey: "agent:main:telegram:direct:1:thread:1:7", agentId: "main" });
   for (const key of ["agent:main:main", "agent:main:cron:j1", "agent:main:subagent:x", "main"]) {
