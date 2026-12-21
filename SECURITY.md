@@ -17,7 +17,7 @@ Please report a vulnerability privately, through GitHub's [private reporting](ht
 These are known, and need no report:
 
 - Whoever can send pushes for Moonstone can drop or delay them, and can send a notification the app never processes. iOS shows that one with whatever text it carries. The app ignores it otherwise: a tap opens nothing and Allow approves nothing. Blocking it outright needs an Apple entitlement the app doesn't have.
-- A client with `operator.approvals` and `operator.questions` on your gateway can register a device, and that device then gets every alert.
+- Shared-owner OpenClaw connections with `operator.approvals` and `operator.questions` can register devices with broad alert access. Their app-level chat selection is not an authorization boundary. Named-profile session notifications require the Gateway's recipient authorization capability as described in [People](PROTOCOL.md#people).
 - Optional Live Activities expose generic phase, pending-input count, run timing, a tracking UUID and a SHA256 run id to the forwarder and Apple. They contain no conversation text or session key. Delivery after process death is best effort.
 - The Moonstone app is closed source.
 

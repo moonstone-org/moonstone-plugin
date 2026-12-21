@@ -6,7 +6,7 @@ import { createOperatorApprovalsGatewayClient, GatewayClient, resolveGatewayAuth
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { join } from "node:path";
 import { canRegister, DeviceFile, parseDevice, Sequence, type Device } from "./devices.ts";
-import { approvalMessage, automationPostMessage, belongs, chatLineage, chatOf, failedJobMessage, forDevice, hostKey, injectedMessage, inUseElsewhere, isShared, quietingDevices, jobChat, judgeAgainst, questionMessage, reaches, replyMessage, requestHoldMs, RunsInChat, shouldSendRequest, takesParent, whileInUseElsewhere, type Belongs, type Message, type PresenceEntry, type Resolved, type RoutedMessage } from "./route.ts";
+import { approvalMessage, automationPostMessage, belongs, chatLineage, chatOf, failedJobMessage, forDevice, gatewayPerson, hostKey, injectedMessage, inUseElsewhere, isShared, quietingDevices, jobChat, judgeAgainst, questionMessage, reaches, replyMessage, requestHoldMs, RunsInChat, shouldSendRequest, takesParent, whileInUseElsewhere, type Belongs, type Message, type PresenceEntry, type Resolved, type RoutedMessage } from "./route.ts";
 import { fit, seal } from "./seal.ts";
 import { Activities } from "./activity.ts";
 import { HeldFailures, repairBrief, repairsFailures } from "./failures.ts";
@@ -30,6 +30,30 @@ const PROTOCOL = 2;
 
 /** The last alert sent to a device: enough for its app to tell a working route from a broken one. */
 type Delivery = { seq: number; status: number; at: number };
+
+type SessionNotificationRecipient = { profileId: string; deviceId: string; sessionKey: string; agentId?: string };
+type AuthorizeSessionNotification = <T>(recipient: SessionNotificationRecipient, start: () => T | Promise<T>) => Promise<T | undefined>;
+type DeviceBinding = Pick<Device, "person" | "gatewayDevice">;
+
+/** Only the Gateway connection can supply an identity and paired device binding. */
+function bindingOf(client: { authenticatedUserProfile?: { profileId?: string }; authenticatedUserId?: string; connect?: { device?: { id?: string } } } | null | undefined): DeviceBinding {
+  return { person: client?.authenticatedUserProfile?.profileId ?? client?.authenticatedUserId, gatewayDevice: client?.connect?.device?.id };
+}
+
+function ownsBinding(device: Device, binding: DeviceBinding): boolean {
+  return !!binding.gatewayDevice && device.person === binding.person && device.gatewayDevice === binding.gatewayDevice;
+}
+
+function sessionRecipient(device: Device, message: Message): SessionNotificationRecipient | undefined {
+  if (device.person && device.gatewayDevice && (message.kind === "reply" || message.kind === "refresh") &&
+      message.sessionKey?.startsWith("agent:")) {
+    return { profileId: device.person, deviceId: device.gatewayDevice, sessionKey: message.sessionKey,
+      ...(message.agentId ? { agentId: message.agentId } : {}) };
+  }
+}
+
+/** The named-profile method requires operator.write; that scope satisfies read in OpenClaw. */
+const canRegisterNamed = (scopes: string[] = []) => scopes.includes("operator.write") || scopes.includes("operator.admin");
 
 /** The gateway's presence list, read on a connection that lasts one request: a backend connection
  * adds no presence entry of its own and is sent no events. Undefined when it can't be read within
@@ -88,22 +112,38 @@ export default definePluginEntry({
     const log = api.logger;
     const state = join(api.runtime.state.resolveStateDir(process.env), "moonstone");
     const devices = new DeviceFile(join(state, "devices.json"));
+    // Optional until the Gateway publishes per-recipient notification authority.
+    const gateway = (api.runtime as unknown as { gateway?: { withAuthorizedSessionNotificationRecipient?: AuthorizeSessionNotification } }).gateway;
+    const authorize = typeof gateway?.withAuthorizedSessionNotificationRecipient === "function"
+      ? gateway.withAuthorizedSessionNotificationRecipient.bind(gateway) : undefined;
     registerFeedback(api);
     registerPermissions(api);
     const sequence = new Sequence(join(state, "sequence"));
     const deliveries = new Map<string, Delivery>();
     const activities = new Activities(() => sequence.next());
-    for (const device of devices.list()) activities.register(device);
+    // Live Activities have no corresponding recipient-authority contract yet.
+    for (const device of devices.list()) if (!gatewayPerson(device.person)) activities.register(device);
     // Whether each client is signed in: one that isn't misses its alerts with nothing else to show for it.
     const listening = { approvals: false, questions: false };
 
+    /** A registration replaced or removed during a named recipient's authorization must not send. */
+    function currentNamedRegistration(device: Device): boolean {
+      const current = devices.list().find((d) => d.id === device.id);
+      return !!current && current.person === device.person && current.gatewayDevice === device.gatewayDevice &&
+        current.forwarder === device.forwarder && current.token === device.token &&
+        current.p256dh === device.p256dh && current.auth === device.auth && current.text === device.text;
+    }
+
     /** One device's sealed copy, with routing-only fields removed. */
-    async function deliver(device: Device, message: RoutedMessage): Promise<number> {
+    async function deliver(device: Device, message: RoutedMessage, genericTest = false): Promise<number> {
+      const named = gatewayPerson(device.person);
+      const recipient = named && !genericTest ? sessionRecipient(device, message) : undefined;
+      if (named && (!authorize || !device.gatewayDevice || (!genericTest && !recipient))) return 0;
       const { askedIn: _askedIn, ...wire } = message;
       const stamped = { ...wire, seq: sequence.next() };
       const { body, title, ...rest } = stamped;
       const sealed = seal(fit(device.text === false ? rest : stamped), device.p256dh, device.auth);
-      const post = () => fetch(device.forwarder, {
+      const send = () => fetch(device.forwarder, {
         method: "POST",
         headers: { authorization: `Bearer ${device.token}`, "content-type": "application/json" },
         body: JSON.stringify({ kind: message.kind === "refresh" ? "silent" : "alert", sealed }),
@@ -111,16 +151,35 @@ export default definePluginEntry({
         // The relay answers within about 4 s; two tries stay inside the app's 15 s wait on a Send Test.
         signal: AbortSignal.timeout(7_000),
       });
+      // A denied/unknown recipient is distinct from a transport failure: don't retry it.
+      const post = async (): Promise<Response | null> => {
+        if (!named) return send();
+        // A Send Test is fixed generic text and carries no session data.
+        if (genericTest) return currentNamedRegistration(device) ? send() : null;
+        let started = false;
+        try {
+          const result = await authorize!(recipient!, () => {
+            if (stopped || !currentNamedRegistration(device)) return undefined;
+            started = true;
+            return send();
+          });
+          return result ?? null;
+        } catch (error) {
+          if (!started) return null;
+          throw error;
+        }
+      };
       const note = (status: number) => {
         // Silent pushes may be dropped by iOS as it likes, so only alerts say how the route is doing.
         if (message.kind !== "refresh") deliveries.set(device.id, { seq: stamped.seq, status, at: Date.now() });
       };
-      let response: Response;
+      let response: Response | null;
       try {
         // One more try after a 502 (APNs failed) or no answer at all (a timeout, a dropped connection).
         // It's the same sealed body and seq: the forwarder sends it once if Apple took the first,
         // and the device opens it once even if both arrive.
         const first = await post().catch(() => undefined);
+        if (first === null) return 0;
         // Not after a stop: what was asked before it ends with the first try.
         if (stopped && !first) throw new Error("stopped");
         response = first && (first.status !== 502 || stopped) ? first : await post();
@@ -128,6 +187,7 @@ export default definePluginEntry({
         note(0);
         throw error;
       }
+      if (response === null) return 0;
       note(response.status);
       // 404 stays: that's a forwarder without this route, which says nothing about the device.
       // Only the registration this was sent with: one the app made since, with a new token, stays.
@@ -348,6 +408,9 @@ export default definePluginEntry({
         const shared = isShared(registered);
         const audience = judgeAgainst(resolved, registered);
         for (const device of registered) {
+          // Named-profile requests, failures, and unscoped notifications have
+          // no host recipient-authority contract yet.
+          if (gatewayPerson(device.person) && (!authorize || !sessionRecipient(device, message))) continue;
           // Not this device's person's: its app doesn't list the chat, so not even a silent refresh.
           if (!reaches(device, audience, shared)) continue;
           // Told in that chat only if its reply reached this device: in the chat, and not muted there.
@@ -383,7 +446,9 @@ export default definePluginEntry({
     }
 
     // The app registers itself over its own connection, so no key or token is typed anywhere.
-    api.registerGatewayMethod("moonstone.notifications.status", ({ respond }) => {
+    api.registerGatewayMethod("moonstone.notifications.status", ({ respond, client }) => {
+      const binding = bindingOf(client);
+      const restricted = gatewayPerson(binding.person) && !client?.connect?.scopes?.includes("operator.admin");
       respond(true, {
         version: VERSION,
         protocol: PROTOCOL,
@@ -397,35 +462,65 @@ export default definePluginEntry({
         browserPointer: 1,
         // Devices may name their person, so each alerts only for what that person is in (PROTOCOL.md, People).
         people: 1,
+        ...(authorize ? { namedProfileNotifications: 1 } : {}),
         ...(connectorApprovals ? { connectorApprovals: 1 } : {}),
         listening,
-        devices: devices.list().map(({ id, name, text }) => ({ id, name, text, delivery: deliveries.get(id) })),
+        devices: devices.list().filter((device) => !restricted || ownsBinding(device, binding))
+          .map(({ id, name, text }) => ({ id, name, text, delivery: deliveries.get(id) })),
       });
     }, { scope: "operator.read" });
 
     api.registerGatewayMethod("moonstone.notifications.register", ({ params, respond, client }) => {
-      if (!canRegister(client?.connect?.scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.approvals and operator.questions" });
+      const binding = bindingOf(client);
+      const scopes = client?.connect?.scopes ?? [];
+      const named = gatewayPerson(binding.person);
+      if (named) {
+        if (!canRegisterNamed(scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.write" });
+        if (!authorize || !binding.gatewayDevice) return respond(false, undefined, { code: "UNAVAILABLE", message: "Named-profile notifications require Gateway recipient authorization and a paired device." });
+      } else if (!canRegister(scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.approvals and operator.questions" });
       const parsed = parseDevice(params);
       if (!parsed) return respond(false, undefined, { code: "INVALID_REQUEST", message: "invalid device" });
       // Which app this is in the presence list, and whose: from the connection, not from what it sent.
-      const device = { ...parsed, gatewayDevice: client?.connect?.device?.id, person: client?.authenticatedUserProfile?.profileId ?? client?.authenticatedUserId };
+      const device = { ...parsed, ...binding };
+      const previous = named ? devices.list().find((d) => d.id === device.id) : undefined;
+      if (previous && !scopes.includes("operator.admin") && !ownsBinding(previous, binding)) {
+        return respond(false, undefined, { code: "FORBIDDEN", message: "device belongs to another binding" });
+      }
       devices.add(device);
-      activities.register(device);
+      if (named) activities.remove(device.id);
+      else activities.register(device);
       respond(true, { ok: true });
     }, { scope: "operator.write" });
 
     api.registerGatewayMethod("moonstone.notifications.unregister", ({ params, respond, client }) => {
-      if (!canRegister(client?.connect?.scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.approvals and operator.questions" });
+      const binding = bindingOf(client);
+      const scopes = client?.connect?.scopes ?? [];
+      if (gatewayPerson(binding.person)) {
+        if (!canRegisterNamed(scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.write" });
+        const device = devices.list().find((d) => d.id === params?.id);
+        if (device && !scopes.includes("operator.admin") && !ownsBinding(device, binding)) {
+          return respond(false, undefined, { code: "FORBIDDEN", message: "device belongs to another binding" });
+        }
+      } else if (!canRegister(scopes)) return respond(false, undefined, { code: "FORBIDDEN", message: "needs operator.approvals and operator.questions" });
       activities.remove(String(params?.id));
       respond(true, { removed: devices.remove(String(params?.id)) });
     }, { scope: "operator.write" });
 
-    api.registerGatewayMethod("moonstone.notifications.test", async ({ params, respond }) => {
+    api.registerGatewayMethod("moonstone.notifications.test", async ({ params, respond, client }) => {
       const device = devices.list().find((d) => d.id === params?.id);
       if (!device) return respond(false, undefined, { code: "INVALID_REQUEST", message: "unknown device" });
+      const binding = bindingOf(client);
+      const scopes = client?.connect?.scopes ?? [];
+      if (gatewayPerson(binding.person) && !scopes.includes("operator.admin") &&
+          (!canRegisterNamed(scopes) || !ownsBinding(device, binding))) {
+        return respond(false, undefined, { code: "FORBIDDEN", message: "device belongs to another binding" });
+      }
+      if (gatewayPerson(device.person) && (!authorize || !device.gatewayDevice)) {
+        return respond(false, undefined, { code: "UNAVAILABLE", message: "Named-profile notifications require Gateway recipient authorization and a paired device." });
+      }
       // `test` is the app's own nonce: a test passes on this alert, not on any alert that shows up.
       const test = typeof params?.test === "string" ? params.test.slice(0, 64) : undefined;
-      const status = await deliver(device, { v: 2, kind: "reply", title: "Moonstone notifications", body: "Sealed on your gateway, opened on this device.", test }).catch(() => 0);
+      const status = await deliver(device, { v: 2, kind: "reply", title: "Moonstone notifications", body: "Sealed on your gateway, opened on this device.", test }, true).catch(() => 0);
       respond(true, { status });
     }, { scope: "operator.write" });
 

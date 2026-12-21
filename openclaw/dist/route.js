@@ -269,7 +269,7 @@ const REQUEST_HOLD_MS = 60_000;
 export const SHARED_OWNER = "gateway-owner";
 
 /** A person the gateway itself knows: signed in through Tailscale, Access or a sign-in proxy. */
-const gatewayPerson = (id                    ) => !!id && id !== SHARED_OWNER;
+export const gatewayPerson = (id                    ) => !!id && id !== SHARED_OWNER;
 
 /** Whether Moonstone was used more recently on another of this person's devices (by more than a beat),
  * a Mac being typed on or an iPhone open, in the last two minutes. False for a device registered
@@ -385,8 +385,8 @@ export const namesJob = (device          , job        ) => !!device.chats?.some(
 
 
 
-/** Whether this device's app tells its person apart. One from before people, or one whose person the
- * gateway itself knows (it decides who sees what there), gets everything, as before. */
+/** Whether the app's local person filter applies. Named Gateway profiles use the Gateway's
+ * recipient authority at delivery instead of trusting the app's local chat list. */
 const sortsByPerson = (device          )                                            => !!device.people && !gatewayPerson(device.person);
 
 /** Whether a device's person is in a chat: theirs by its key, or one they joined. `lineage` is the

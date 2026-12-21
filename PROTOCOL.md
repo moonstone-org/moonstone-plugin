@@ -29,7 +29,7 @@ The app gives the plugin one JSON object per device:
 
 `forwarder` must be exactly `<origin>/v1/forward/<id>`, where the plugin fixes the origin, so whoever can register a device can't aim the gateway at another host. A test sets `MOONSTONE_FORWARDER_ORIGIN`.
 
-Registering an `id` again replaces that device. A device can get every approval and question, so on OpenClaw registering or removing one takes `operator.approvals` and `operator.questions`, or `operator.admin`.
+For shared-owner OpenClaw connections, registering an `id` again replaces that device. Because these devices can receive approvals and questions, registration and removal take `operator.approvals` and `operator.questions`, or `operator.admin`. Individually authenticated profiles use the separate recipient authorization capability described in [People](#people).
 
 A device can also send `muted` when status advertises `mutes: 1`, `otherChannels` and `followed` when status advertises `channelRequests: 1`, `inbox` when status advertises `routineInbox: 1`, `rooms` when status advertises `groupRooms: 1`, and `people`, `chats` and `devices` when status advertises `people: 1`. See [Muted chats](#muted-chats), [Requests from other channels](#requests-from-other-channels) and [People](#people).
 
@@ -171,7 +171,9 @@ A device names its person with three fields, all or none, whenever its app knows
 - Only its `devices` count as its person's in [In use elsewhere](#in-use-elsewhere).
 - Everything else alerts as before: replies outside a chat, test alerts, Live Activities.
 
-A device that names no person, and one whose registering connection the gateway itself names (any profile but `gateway-owner`, through Tailscale, Access or a sign-in proxy), gets every chat as before: where the gateway knows people, it decides who sees what.
+A shared-owner device that names no person gets alerts as before. An individually authenticated profile (any gateway profile other than `gateway-owner`) requires the host's session notification recipient authorization capability. Status advertises `namedProfileNotifications: 1` when the Gateway exposes it. Registration requires `operator.write` and an authenticated paired device. The plugin binds the registration to the profile and device supplied by the Gateway.
+
+For an individually authenticated profile, the Gateway checks the recipient's current authority for the exact session immediately before sending each reply or silent refresh, including retries. A denied or unavailable check suppresses delivery. Until the host exposes this capability, named-profile registration and existing named-profile delivery are unavailable. Named-profile approval, question, task-failure and Live Activity alerts remain unavailable pending the corresponding host authorization contracts. A fixed, session-independent Send Test is available to a registered device.
 
 
 ## Muted chats
