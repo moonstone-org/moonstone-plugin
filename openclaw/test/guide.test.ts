@@ -46,6 +46,16 @@ test("the guide says whether this OpenClaw connects services in a chat, by its v
   assert.match(await text(), /- OpenClaw, with the Moonstone Plugin 9\.9\.9\.\n- It connects online services only through Settings/);
 });
 
+test("the guide says whether this OpenClaw can hand over the agent's browser, by its version", async () => {
+  const text = async (openclaw?: string) => (await harness(async () => ({ nodes: [] }), openclaw).tool().execute("call-1", {})).content[0].text;
+  assert.match(await text("2026.11.10"), /- It hands your browser to the person with `ask_user`'s `requiredAction`\./);
+  assert.match(await text("2026.12.8"), /It hands your browser to the person/);
+  // Older gateways refuse the field (DEV-1136), and so the guide's browser line has the agent say to update.
+  assert.match(await text("2026.10.7"), /- It can't hand over your browser: `ask_user` takes `requiredAction` from OpenClaw 2026\.11\.10\./);
+  assert.match(await text(), /It can't hand over your browser/);
+  assert.match(await text("2026.10.7"), /can't hand over your browser, skip that call/);
+});
+
 test("stripSection drops only the requested ## section without mangling neighbors or code fences", () => {
   const sample = "# Title\r\n\r\n## Shared\r\n\r\nKeep.\r\n\r\n## Drop\r\n\r\n```md\r\n## KeepNext\r\n```\r\n\r\n### Sub\r\n\r\nGone.\r\n\r\n## KeepNext\r\n\r\nStill here.\r\n";
   assert.equal(stripSection(sample, "Drop"), "# Title\n\n## Shared\n\nKeep.\n\n## KeepNext\n\nStill here.");

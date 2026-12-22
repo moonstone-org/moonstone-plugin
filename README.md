@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.15.2 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.15.3 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -70,12 +70,17 @@ Four steps, each in a file you can read:
 
 ### Alert behavior
 
+- **Failed OpenClaw jobs.** The plugin follows each job's failure alert settings, including Off, the number of consecutive failures and the cooldown. A job without its own setting inherits the gateway's failure alert policy, including Off. With neither setting, the plugin still alerts even if OpenClaw has no destination for the job.
 - **Muted chats:** a device can list muted chats (`mutes: 1`); replies in those chats go out as silent refreshes instead of alerts, while approvals and questions still alert ([protocol](PROTOCOL.md#muted-chats)).
 - **In use elsewhere (OpenClaw):** while Moonstone is active on another of your devices, replies go out as silent refreshes and alert on your other devices after 2.5 minutes if left unread. Approvals and questions show first on the active device and reach the others only if still unanswered a minute later. The plugin reads active devices from your gateway's own presence list, which never leaves your gateway ([protocol](PROTOCOL.md#in-use-elsewhere)).
 - **Requests from other channels:** devices can choose whether approvals and questions from messaging channels such as Telegram or Slack also alert in Moonstone ([protocol](PROTOCOL.md#requests-from-other-channels)).
 - **Live Activities (optional):** follows up to four chats per device on the iPhone and iPad Lock Screen (`liveActivities: 2`). Forwards only generic run phase, step kind and count, and pending-input count on a separate route; conversation text and chat names stay on the sealed route ([protocol](PROTOCOL.md#live-activities-version-2)).
 
 The exact wire format, padding, replay window, and forwarder answers are in [`PROTOCOL.md`](PROTOCOL.md). Both plugins and the app test against the same sealed messages in [`test-vectors/`](test-vectors/).
+
+### What could break between OpenClaw releases
+
+The `cron_changed` hook omits the job's failure policy and alert time. The plugin reads them from the scheduler's synchronous `getJob` on the hook context. OpenClaw stamps `state.lastFailureAlertAtMs` when it starts a new alert, even if delivery fails. Retrying delivery leaves that stamp alone. If a release removes this lookup or omits the run time, the plugin falls back to its own retry and repair waits.
 
 ## Privacy and limits
 

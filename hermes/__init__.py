@@ -21,7 +21,7 @@ from .rooms import RoomWatcher, is_room_session
 from . import feedback, guide
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.21.0"
+VERSION = "0.21.1"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".

@@ -11,13 +11,18 @@ const candidates = [new URL("../guide.md", import.meta.url), new URL("../../guid
 
 export const guideToolName = "moonstone_guide";
 
-export const guideDescription = "Reference for Moonstone (the iPhone, iPad and Mac app the person is chatting with you in): features, where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, appearance, widgets, connectors), and in-app links. Always call this before answering any question about Moonstone, its features, where to find or change an app setting (such as call voice, notifications, or connecting a service), what you can do here, or when the user wants a service or capability you have no tools for.";
+export const guideDescription = "Reference for Moonstone (the iPhone, iPad and Mac app the person is chatting with you in): features, where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, appearance, widgets, connectors), and in-app links. Always call this before answering any question about Moonstone, its features, where to find or change an app setting (such as call voice, notifications, or connecting a service), what you can do here, before handing the person your browser, or when the user wants a service or capability you have no tools for.";
 
 /** The first OpenClaw whose agents add an online service and start its sign-in from a chat (the
  * `openclaw` tool's `connectMcpServer`, a server's `connect` tool), which the guide's Connectors
  * section sends them to instead of Settings. From 2026.12.6 the sign-in reaches the app as a button
  * (`details.mcpConnect`); before it the tool's result has only a link, which the guide has them pass on. */
 const CHAT_CONNECT_VERSION = [2026, 12, 1]         ;
+
+/** The first OpenClaw whose `ask_user` takes `requiredAction`, which the app opens as the agent's
+ * browser with Take Control. Before it the call is refused, so the guide has agents say an update
+ * is needed instead (DEV-1136). */
+const BROWSER_HANDOFF_VERSION = [2026, 11, 10]         ;
 
 export function readGuide()         {
   const file = candidates.find(url => existsSync(url));
@@ -68,6 +73,9 @@ export function registerGuideTool(api                                           
       lines.push(isAtLeast(openclaw, CHAT_CONNECT_VERSION)
         ? "- It connects online services in a chat, with OpenClaw's own tools."
         : `- It connects online services only through Settings › Connectors: OpenClaw ${CHAT_CONNECT_VERSION.join(".")} and later connect them in a chat.`);
+      lines.push(isAtLeast(openclaw, BROWSER_HANDOFF_VERSION)
+        ? "- It hands your browser to the person with `ask_user`'s `requiredAction`."
+        : `- It can't hand over your browser: \`ask_user\` takes \`requiredAction\` from OpenClaw ${BROWSER_HANDOFF_VERSION.join(".")}.`);
       try {
         const { nodes } = await api.runtime.nodes.list({ connected: true });
         const sharing = nodes.filter(node => isAppNode(node                                   ))

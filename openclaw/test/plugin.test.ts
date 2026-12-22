@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canRegister, DeviceFile, forwarderOrigin, maxMuted, parseDevice, Sequence } from "../devices.ts";
-import { approvalMessage, automationPostMessage, failedJobMessage, injectedMessage, inUseElsewhere, questionMessage, replyMessage, requestHoldMs, forDevice, RunsInChat, shouldSendRequest, whileInUseElsewhere } from "../route.ts";
+import { approvalMessage, automationPostMessage, failedJobMessage, injectedMessage, inUseElsewhere, questionMessage, replyMessage, requestHoldMs, forDevice, RunAnswers, RunsInChat, shouldSendRequest, whileInUseElsewhere } from "../route.ts";
 import { fit, PADDED_LENGTH, seal } from "../seal.ts";
 
 // An independent opener, written from RFC 8291, so the test doesn't check seal.ts against itself.
@@ -134,6 +134,60 @@ test("an automation's post into a chat routes like a reply, and other transcript
   const repair = new RunsInChat();
   repair.heard(prompt("cron_failure_repair")); repair.replied("agent:juno:ios-native-1");
   assert.equal(automationPostMessage(post("agent:juno:ios-native-1", copy), repair)?.kind, "reply");
+});
+
+test("a claude-cli job's post alerts with the answer its run ended on, not the notes above it", () => {
+  // A job running apart writes its notes and answer in its own `cron:<job>` session, then posts them joined.
+  const notes = "I'll start by reading the automation's task file.", answer = "Two PRs need your review:\n- #12\n- #14";
+  const row = (text: string, message: Record<string, any> = {}) => ({
+    target: { agentId: "juno", sessionId: "c1", sessionKey: "agent:juno:cron:j1" },
+    message: { role: "assistant", provider: "claude-cli", content: [{ type: "text", text }], ...message },
+  });
+  const post = (text: string, jobId = "j1") => ({
+    target: { agentId: "juno", sessionId: "s1", sessionKey: "agent:juno:ios-native-1" },
+    message: { role: "assistant", content: [{ type: "text", text }], openclawAutomation: { kind: "cron", jobId, runId: `${jobId}:1` } },
+  });
+  const joined = `[What needs you]\n${notes}\n\nReading state, then pulling GitHub.\n\n${answer}`;
+  const answers = new RunAnswers();
+  answers.heard(row(notes));
+  answers.heard(row(answer));
+  // The gateway's own rows in that session, and rows elsewhere, are no answer.
+  answers.heard(row("Model switched.", { provider: "openclaw" }));
+  answers.heard({ target: { sessionKey: "agent:juno:ios-native-1" }, message: { role: "assistant", content: [{ type: "text", text: "Other chat." }] } });
+  assert.equal(automationPostMessage(post(joined), undefined, answers)?.body, answer);
+  // A run session of its own (`cron:<job>:run:<id>`) counts as the job's.
+  const run = new RunAnswers();
+  run.heard({ ...row(answer), target: { sessionKey: "agent:juno:cron:j1:run:abc" } });
+  assert.equal(automationPostMessage(post(joined), undefined, run)?.body, answer);
+  // The post whole: the answer alone, words that don't end it, another job's, or nothing heard.
+  const heard = () => { const fresh = new RunAnswers(); fresh.heard(row(answer)); return fresh; };
+  assert.equal(automationPostMessage(post(`[What needs you]\n${answer}`), undefined, heard())?.body, answer);
+  assert.equal(automationPostMessage(post("Something else\nentirely."), undefined, heard())?.body, "Something else\nentirely.");
+  assert.equal(automationPostMessage(post(`${notes}\n\n${answer}`, "j2"), undefined, heard())?.body, `${notes}\n\n${answer}`);
+  assert.equal(automationPostMessage(post(`${notes}\n\n${answer}`), undefined, new RunAnswers())?.body, `${notes}\n\n${answer}`);
+  // Only a suffix on lines of its own: a note that ends mid-line with the same words keeps the post whole.
+  const tail = new RunAnswers();
+  tail.heard(row("needs your review."));
+  assert.equal(automationPostMessage(post("Nothing needs your review."), undefined, tail)?.body, "Nothing needs your review.");
+  // A post with files keeps its words, as the app shows them around the files.
+  const files = new RunAnswers();
+  files.heard(row("Done."));
+  assert.equal(automationPostMessage(post("Report is attached.\nMEDIA:/tmp/r.pdf\nDone."), undefined, files)?.body, "Report is attached.\nMEDIA:/tmp/r.pdf\nDone.");
+  files.heard(row("Done."));
+  const withFile = post("Here it is.\nDone.");
+  withFile.message.content.push({ type: "image" } as any);
+  assert.equal(automationPostMessage(withFile, undefined, files)?.body, "Here it is.\nDone.");
+  // Which uses up the run's words too.
+  assert.equal(automationPostMessage(post("Payment failed.\nDone."), undefined, files)?.body, "Payment failed.\nDone.");
+  // The next run's prompt forgets the last run's words, and words are used once: a run whose rows
+  // went unheard posts whole.
+  const runs = new RunAnswers();
+  runs.heard(row("Done."));
+  assert.equal(automationPostMessage(post(`${notes}\nDone.`), undefined, runs)?.body, "Done.");
+  assert.equal(automationPostMessage(post("Failed to send.\nDone."), undefined, runs)?.body, "Failed to send.\nDone.");
+  runs.heard(row("Done."));
+  runs.heard({ target: { sessionKey: "agent:juno:cron:j1:run:next" }, message: { role: "user", content: "[cron:j1] Morning check" } });
+  assert.equal(automationPostMessage(post("Failed to send.\nDone."), undefined, runs)?.body, "Failed to send.\nDone.");
 });
 
 test("a message posted with chat.inject routes like a reply, and the gateway's other injected rows send nothing", () => {

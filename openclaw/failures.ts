@@ -39,6 +39,20 @@ export function repairBrief(update: { target?: { sessionKey?: string }; message?
   return jobId ? { jobId, sessionKey, ...(runId ? { runId } : {}) } : null;
 }
 
+/** The scheduler stamps a new alert cycle after applying the job's threshold, retry and cooldown
+ * rules. Delivery status alone also counts retries of an old notification. Jobs without a policy
+ * keep Moonstone's own alert, even when OpenClaw has no destination. See README, "What could break between OpenClaw releases". */
+export function failureDecision(job: {
+  failureAlert?: false | object;
+  state?: { lastRunAtMs?: number; lastFailureAlertAtMs?: number };
+} | undefined, runAtMs: number | undefined, hasDefaults: boolean): boolean | undefined {
+  if (!job) return undefined;
+  if (job.failureAlert === false) return false;
+  if (!job.failureAlert && !hasDefaults) return undefined;
+  if (runAtMs === undefined || job.state?.lastRunAtMs !== runAtMs) return undefined;
+  return (job.state.lastFailureAlertAtMs ?? -1) >= runAtMs;
+}
+
 type Brief = { jobId: string; sessionKey: string; runId?: string };
 
 type Timer = ReturnType<typeof setTimeout>;

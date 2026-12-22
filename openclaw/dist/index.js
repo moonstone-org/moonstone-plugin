@@ -6,10 +6,10 @@ import { createOperatorApprovalsGatewayClient, GatewayClient, resolveGatewayAuth
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { join } from "node:path";
 import { canRegister, DeviceFile, parseDevice, Sequence,             } from "./devices.js";
-import { approvalMessage, automationPostMessage, belongs, chatLineage, chatOf, failedJobMessage, forDevice, hostKey, injectedMessage, inUseElsewhere, isShared, quietingDevices, jobChat, judgeAgainst, questionMessage, reaches, replyMessage, requestHoldMs, RunsInChat, shouldSendRequest, takesParent, whileInUseElsewhere,                                                                                   } from "./route.js";
+import { approvalMessage, automationPostMessage, belongs, chatLineage, chatOf, failedJobMessage, forDevice, hostKey, injectedMessage, inUseElsewhere, isShared, quietingDevices, jobChat, judgeAgainst, questionMessage, reaches, replyMessage, requestHoldMs, RunAnswers, RunsInChat, shouldSendRequest, takesParent, whileInUseElsewhere,                                                                                   } from "./route.js";
 import { fit, seal } from "./seal.js";
 import { Activities } from "./activity.js";
-import { HeldFailures, repairBrief, repairsFailures } from "./failures.js";
+import { failureDecision, HeldFailures, repairBrief, repairsFailures } from "./failures.js";
 import { registerDeviceTools } from "./device-tools.js";
 import { registerConnectorApprovals } from "./connector-approvals.js";
 import { registerCredentials } from "./credentials.js";
@@ -21,7 +21,7 @@ import { registerFeedback } from "./feedback.js";
 import { registerPermissions } from "./permissions.js";
 import { registerBrowserPointer } from "./browser-pointer.js";
 
-const VERSION = "0.15.2";
+const VERSION = "0.15.3";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -432,13 +432,19 @@ export default definePluginEntry({
     // A failure waits for OpenClaw's retry, and from 2026.11.10 for the agent of the chat the job
     // was made in: failures.ts.
     const failures = new HeldFailures((message, toldIn) => send(message, { toldIn }), repairsFailures(api.runtime?.version));
-    api.on("cron_changed", (event) => {
+    api.on("cron_changed", (event, ctx) => {
       // Its chat may have moved: read again on its next alert.
       if (event.action === "updated" || event.action === "removed") jobChats.delete(event.jobId);
       if (event.action === "finished" && event.status === "ok" && event.jobId) failures.succeeded(event.jobId);
       const message = failedJobMessage(event);
-      if (message && event.jobId) failures.failed(event.jobId, message, typeof event.nextRunAtMs === "number" ? event.nextRunAtMs - Date.now() : undefined);
-      else send(message);
+      if (!message || !event.jobId) return send(message);
+      // The hook omits failureAlert and its timestamp. Read the scheduler without opening a
+      // socket per failure. A detached hook can see a later run, so failureDecision checks it.
+      const job = ctx?.getCron?.()?.getJob?.(event.jobId);
+      const decision = failureDecision(job, event.runAtMs, ctx?.config?.cron?.failureAlert != null);
+      if (decision === false) return;
+      const next = decision === undefined && typeof event.nextRunAtMs === "number" ? event.nextRunAtMs - Date.now() : undefined;
+      failures.failed(event.jobId, message, next);
     });
     // A helper's start and end, named by the chat that spawned it: that chat's row keeps working
     // through a turn that ends while its helpers do, until their results are announced.
@@ -448,6 +454,7 @@ export default definePluginEntry({
     const seen = new Set        ();
     const posted = new Set        ();
     const runsInChat = new RunsInChat();
+    const runAnswers = new RunAnswers();
     let stopAll                    = [];
 
     api.registerService({
@@ -490,7 +497,8 @@ export default definePluginEntry({
           const brief = repairBrief(update);
           if (brief) failures.brief(brief);
           runsInChat.heard(update);
-          const automation = automationPostMessage(update, runsInChat);
+          runAnswers.heard(update);
+          const automation = automationPostMessage(update, runsInChat, runAnswers);
           const message = automation ?? injectedMessage(update);
           if (!message) return;
           const id = update.messageId;

@@ -211,11 +211,31 @@ test("through the plugin: a retry that works drops its failure, and a stop sends
     // channel reports it, seen on 2026.12.10): OpenClaw counts the run, so nothing goes either.
     cron(failure("report"));
     cron({ action: "finished", status: "ok", completionStatus: "failed", deliveryStatus: "not-delivered", jobId: "report", nextRunAtMs: later });
+    // 2026.12.13 exposes the alert cycle on the scheduler job, not the projected hook job.
+    // Reattempting delivery during cooldown says "unknown" too, with the original alert time.
+    const runAtMs = 1_797_794_994_240;
+    function finish(id: string, failureAlert: unknown, consecutiveErrors: number, lastFailureAlertAtMs?: number, defaults?: object) {
+      const job = { failureAlert, state: { lastRunAtMs: runAtMs, consecutiveErrors, lastFailureAlertAtMs } };
+      cron({ ...failure(id), runAtMs, job: { name: id, state: { lastFailureNotificationDeliveryStatus: lastFailureAlertAtMs ? "unknown" : "not-requested" } } },
+        { getCron: () => ({ getJob: (key: string) => key === id ? job : undefined }), config: { cron: { failureAlert: defaults } } });
+    }
+    const policy = { after: 3, cooldownMs: 3_600_000 };
+    finish("off", false, 1);
+    finish("early", policy, 2);
+    finish("cooldown", policy, 4, runAtMs - 19);
+    finish("inherited", undefined, 2, undefined, policy);
+    finish("third", policy, 3, runAtMs + 7);
+    finish("critical", { after: 1 }, 1, runAtMs, { enabled: false });
+    // A job removed before the hook ran leaves only the projection, without alert times.
+    cron({ ...failure("gone"), runAtMs, job: { state: { lastRunAtMs: runAtMs } } },
+      { getCron: () => ({ getJob: () => undefined }), config: { cron: { failureAlert: policy } } });
+    // An event without a run time cannot borrow the previous run's decision.
+    cron(failure("untimed"), { getCron: () => ({ getJob: () => ({ failureAlert: policy, state: { lastRunAtMs: runAtMs } }) }) });
     // The backup waits for its retry when the gateway stops: it goes before the stop ends.
     cron(failure("backup"));
     assert.equal(forwarded.length, 0);
     await service.stop();
-    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded.length, 5); // third, critical, gone, untimed and backup
   } finally {
     globalThis.fetch = original;
     delete (globalThis as any).__moonstoneFailuresTest;

@@ -55,13 +55,53 @@ export function replyMessage(event                                              
  * the chat usually said so as it ended: then the copy OpenClaw commits from 2026.11.10 sends nothing
  * (`RunsInChat`). Neither marker is a promise of OpenClaw's: README.md, "What could break between
  * OpenClaw releases". */
-export function automationPostMessage(update                                                                       , runs             )                 {
+export function automationPostMessage(update                                                                       , runs             , answers             )                 {
   const message = update.message;
   if (message?.role !== "assistant" || !message.openclawAutomation || !update.target?.sessionKey) return null;
   if (runs?.repeats(update)) return null;
   const text = textOf(message);
   const body = text && isCronAutomation(message.openclawAutomation) ? withoutAutomationJobPrefix(text) : text;
-  return routeReply(update.target.sessionKey, update.target.agentId, body);
+  // A post with files keeps its words whole, as the app shows them around the files.
+  const files = Array.isArray(message.content) && message.content.some((block     ) => block?.type !== "text") || /MEDIA:/u.test(body ?? "");
+  // Every post uses up its job's words, so a later run whose rows went unheard never takes them.
+  const answer = answers?.answer(message.openclawAutomation.jobId, body ?? "");
+  return routeReply(update.target.sessionKey, update.target.agentId, (!files && answer) || body);
+}
+
+/** What each job's run last wrote as a model, from the run's own rows in its `cron:<job>` session as
+ * `onSessionTranscriptUpdate` publishes them, ahead of its post. A claude-cli run's post joins every
+ * note the run wrote above the answer it ended on, with nothing to mark where the answer starts, so
+ * an alert would open with the notes and the answer cut off. Neither the session's key nor the order
+ * of its rows is a promise of OpenClaw's: README.md, "What could break between OpenClaw releases".
+ * Keeps the latest 500 jobs. */
+export class RunAnswers {
+          words = new Map                ();
+
+  /** Any transcript update: notes a model's words in a job's own session, and forgets them when the
+   * job's next run starts (its prompt row), so a run whose rows went unheard never takes another's. */
+  heard(update                                                     ) {
+    const job = /^agent:[^:]+:cron:([^:]+)(?::|$)/u.exec(update.target?.sessionKey ?? "")?.[1];
+    const message = update.message;
+    if (job && message?.role === "user") this.words.delete(job);
+    // What the gateway wrote itself (a model switch's notice, a delivery's copy) is no model's.
+    if (!job || message?.role !== "assistant" || message.provider === "openclaw" || message.api === "openclaw-transcript") return;
+    const text = textOf(message);
+    if (!text) return;
+    this.words.delete(job);
+    this.words.set(job, text);
+    if (this.words.size > 500) this.words.delete(this.words.keys().next().value );
+  }
+
+  /** The words `job`'s run ended on, once, when `post` is those words with more above them on lines
+   * of their own (the run's notes), as `GatewayMessage.automationAnswer` in the app reads it;
+   * undefined when the post is the answer alone or ends otherwise. */
+  answer(job         , post        )                     {
+    if (typeof job !== "string") return undefined;
+    const words = this.words.get(job)?.trim(), whole = post.trim();
+    this.words.delete(job);
+    if (!words || whole.length <= words.length || !whole.endsWith(words)) return undefined;
+    return /\n[ \t]*$/u.test(whole.slice(0, whole.length - words.length)) ? words : undefined;
+  }
 }
 
 function isCronAutomation(automation     )          {
