@@ -71,7 +71,7 @@ The plugin also owns Moonstone's fixed `moonstone_iphone_*`, `moonstone_ipad_*` 
 
 These tools need the updated app on every sharing device. Older apps still publish dynamic node tools, which OpenClaw renames alongside the fixed copies and can still reset a native Claude conversation. The first plugin/app upgrade changes the catalog once; a host that refuses transcript replay may lose native context on that transition. This plugin does not change host authentication or replay configuration. `moonstone.devices.status` (`operator.read`) advertises protocol 3: the fixed catalog routes both native Mac clients and older iOS-tagged Mac clients, and carries Health logging and the 35-category Health summary, alarms and timers, and reminder changes. Moonstone shares from a device only with protocol 3, since its Health tool's arguments changed with it.
 
-The catalog contains 41 tools (16 each for iPhone and iPad, nine for Mac), even for device families and sources not in use. This fixed set avoids resets when another device is paired; source grants still decide what each call may read or change. Device tools use plugin policy id `moonstone`, not the dynamic-node `moonstone` id or `gateway.nodes.pluginTools.enabled`.
+The catalog contains 47 tools (18 each for iPhone and iPad, 11 for Mac), even for device families and sources not in use. This fixed set avoids resets when another device is paired; source grants still decide what each call may read or change. Device tools use plugin policy id `moonstone`, not the dynamic-node `moonstone` id or `gateway.nodes.pluginTools.enabled`.
 
 ## Connector approvals
 

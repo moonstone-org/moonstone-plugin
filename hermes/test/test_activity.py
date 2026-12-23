@@ -594,6 +594,12 @@ class HookTests(unittest.TestCase):
                     return [callback(**kwargs) for callback in hooks[name]]
 
                 _, device = recipient()
+                service.devices.change(device=dict(device, helperCompletions=True))
+                invoke("subagent_start", parent_session_id="ios-native-test", child_session_id="child")
+                invoke("subagent_stop", child_session_id="child", child_status="completed")
+                service.delivery.pending.join()
+                self.assertEqual([call.args[1]["kind"] for call in ordinary.call_args_list], ["helper"])
+                ordinary.reset_mock()
                 device["activities"] = [{**follow(), "mode": "manual"}]
                 service.devices.change(device=device)
                 for turn, terminal, expected in (("silent", {"completed": True}, "replied"), ("abort", {"interrupted": True}, "stopped"), ("error", {"failed": True}, "failed")):

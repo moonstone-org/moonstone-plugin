@@ -73,7 +73,7 @@ try {
 from gateway.platforms.api_server import APIServerAdapter as A
 assert hasattr(A, "_check_auth") and hasattr(A, "_expected_api_key")
 from hermes_cli.plugins import VALID_HOOKS as H
-assert {"pre_llm_call", "post_llm_call", "on_session_end", "on_human_input_request", "on_human_input_resolved", "pre_tool_call"} <= set(H), H
+assert {"pre_llm_call", "post_llm_call", "on_session_end", "subagent_start", "subagent_stop", "on_human_input_request", "on_human_input_resolved", "pre_tool_call"} <= set(H), H
 `], { cwd: source, env, stdio: "inherit" });
 
   execFileSync(join(source, ".venv/bin/python"), [join(repo, "hermes/test/test_cron.py")], {

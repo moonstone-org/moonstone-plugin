@@ -11,6 +11,7 @@ Please report a vulnerability privately, through GitHub's [private reporting](ht
 - An unauthenticated caller reaching a plugin's methods or routes.
 - A device tool bypassing OpenClaw's command approval or the Moonstone app's source-sharing and per-agent checks, or silently routing a refused write to another device.
 - The browser pointer (`moonstone.browser.pointer`) acting for a caller without `operator.admin`, while nobody holds the browser's control, in a tab OpenClaw's own tab list doesn't name, or over any socket but that tab's debugging address on the gateway's own machine.
+- A browser still (`moonstone.browser.still`) going to a caller without `operator.admin`, or taken of a tab OpenClaw's own tab list doesn't name or whose page its rules refused.
 
 ## Known limits
 

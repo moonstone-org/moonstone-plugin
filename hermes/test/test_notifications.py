@@ -132,6 +132,24 @@ def next_alert(submit, count):
 
 
 class MutedChatTests(unittest.TestCase):
+    def test_only_opted_in_devices_hear_helpers_without_changing_replies_or_requests(self):
+        _, device = recipient()
+        key = "agent:writer:parent"
+        helper = {"v": 2, "kind": "helper", "sessionKey": key, "agentId": "writer"}
+        for preference in ({}, {"helperCompletions": False}, {"helperCompletions": True}):
+            saved = registration(dict(device, **preference))
+            self.assertEqual(for_device(helper, saved), helper if preference.get("helperCompletions") else None)
+            for kind in ("reply", "approval", "question"):
+                alert = dict(helper, kind=kind)
+                self.assertEqual(for_device(alert, saved), alert)
+                if kind != "reply":
+                    self.assertEqual(for_device(alert, dict(saved, muted={key: 0})), alert)
+        with self.assertRaises(ValueError):
+            registration(dict(device, helperCompletions=1))
+        opted_in = registration(dict(device, helperCompletions=True, muted={key: 2000}))
+        self.assertIsNone(for_device(helper, opted_in, now=1000))
+        self.assertEqual(for_device(helper, opted_in, now=2000), helper)
+
     def test_a_muted_chats_reply_goes_out_silent_and_what_waits_still_alerts(self):
         _, device = recipient()
         device = registration(dict(device, muted={"agent:juno:abc": 0, "agent:juno:def": 2000}))
@@ -244,7 +262,33 @@ class RoutingTests(unittest.TestCase):
                     self.assertEqual(alert["kind"], "refresh")
                     self.assertNotIn("body", alert)
 
-    def test_a_helper_finishing_in_a_moonstone_chat_alerts_nobody(self):
+    def test_only_a_successful_direct_helper_routes_once_to_its_parent(self):
+        with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True) as client:
+            ctx = SimpleNamespace(profile_name="writer", current_cron_execution=lambda: None,
+                                  session_surface=lambda: "desktop", turn_client=lambda: None)
+            observer = plugin.Notifications(ctx, None)
+            submit = delivery.return_value.submit
+            client.return_value = {"name": "moonstone"}
+            for child in ("one", "two", "failed", "stopped"):
+                observer.helper_started(parent_session_id="local-chat", child_session_id=child)
+            # Even a child inheriting its parent's platform must not masquerade as a reply.
+            observer.capture(session_id="one", turn_id="child", platform="moonstone", assistant_response="private")
+            observer.ended(session_id="one", turn_id="child", platform="moonstone", completed=True)
+            observer.helper_started(parent_session_id="one", parent_subagent_id="sa-0", child_session_id="nested")
+            client.return_value = None
+            observer.helper_started(parent_session_id="elsewhere", child_session_id="external")
+            for child, status in (("failed", "failed"), ("stopped", "interrupted"), ("external", "completed"),
+                                  ("nested", "completed"), ("unknown", "completed")):
+                observer.helper_stopped(child_session_id=child, child_status=status)
+            submit.assert_not_called()
+            for child in ("two", "two", "one"):
+                observer.helper_stopped(child_session_id=child, child_status="completed", child_summary="private")
+            self.assertEqual(submit.call_count, 2)
+            for call in submit.call_args_list:
+                self.assertEqual(call.args[0], {"v": 2, "kind": "helper", "agentId": "writer",
+                                               "sessionKey": "agent:writer:local-chat"})
+
+    def test_a_child_session_end_is_never_an_ordinary_reply(self):
         # A helper runs as platform `subagent` in a copy of its parent turn's context, so it reads
         # its parent chat's creator. Only the parent's own reply alerts.
         with patch.object(plugin, "Delivery") as delivery, patch.object(plugin, "session_client", create=True,

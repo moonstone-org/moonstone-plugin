@@ -27,6 +27,11 @@ const reach = (family: Family) => family === "Mac"
   : `Reaches the user's ${family} through the Moonstone app, so it works only while the app is open or was just used; it fails when the ${family} is locked or the app is closed, so don't rely on it in automations. The user may be asked to allow each request.`;
 const object = (properties: Schema, required: string[] = []): Schema => ({ type: "object", properties, required, additionalProperties: false });
 const string = (description?: string): Schema => ({ type: "string", ...description ? { description } : {} });
+/** A list of a contact's details (App/Node/ContactEdit.swift). What `current` and `remove` do is said
+ * once, in the tool's description: every agent carries this schema for three families. */
+const contactList = (properties: Schema): Schema => ({
+  type: "array", minItems: 1, maxItems: 12, items: object({ label: string(), ...properties, current: string(), remove: { type: "boolean" } }),
+});
 
 // The public plugin owns the agent-facing catalog; App/Node/{PhoneTools,DisplayTools}.swift
 // owns device-side validation and execution, shared with Hermes's mobile connector where the
@@ -58,7 +63,7 @@ const definitions: Definition[] = [
   },
   {
     suffix: "calendar_events", command: "moonstone.calendar.events",
-    description: f => `Lists events from every calendar on the user's ${f} (iCloud, Google, Exchange and others), with times, location, notes and attendees. Use it for questions about their schedule or free time. ${reach(f)}`,
+    description: f => `Lists events from every calendar on the user's ${f} (iCloud, Google, Exchange and others), with ids, times, location, notes and attendees. Use it for questions about their schedule or free time. ${reach(f)}`,
     parameters: object({
       start: string(`From. ${day} Defaults to the start of today.`),
       end: string("Until; a day alone includes that whole day. Defaults to 7 days after start. At most a year."),
@@ -73,6 +78,17 @@ const definitions: Definition[] = [
       end: string("Defaults to an hour after start. For all-day events, the last day, inclusive, as the events tool reports it; defaults to the start day."),
       allDay: { type: "boolean" }, location: string(), notes: string(), calendar: string("Calendar name. Defaults to the user's default calendar."),
     }, ["title", "start"]),
+  },
+  {
+    suffix: "calendar_update", command: "moonstone.calendar.update",
+    description: f => `Changes or deletes an event in the user's calendar on their ${f}, by the id the events tool gives: its title, time, place, notes or calendar. Use it when the user asks to move, rename, edit or cancel something on their calendar. Only what you send changes, and a new start alone moves the whole event. For a repeating event, send occurrence, and it changes that one unless scope is future. An invitation from someone else can't be changed. The user is shown what changes and approves it, every time for a delete, so call it without asking them first. ${reach(f)}`,
+    parameters: object({
+      id: string("The event's id, from the events tool."), occurrence: string("A repeating event: the start of the one you mean, as the events tool lists it."),
+      scope: { type: "string", enum: ["this", "future"], description: "A repeating event: this one, or this and every later one. Defaults to this." },
+      title: string(), start: string(`${day} A day alone for an all-day event.`), end: string("For all-day events, the last day, inclusive."), allDay: { type: "boolean" },
+      location: string("Empty clears it."), notes: string("Replaces them. Empty clears them."), calendar: string("Moves it to the calendar with this name."),
+      delete: { type: "boolean", enum: [true], description: "Deletes the event." },
+    }, ["id"]),
   },
   {
     suffix: "reminders", command: "moonstone.reminders.list",
@@ -93,17 +109,30 @@ const definitions: Definition[] = [
   },
   {
     suffix: "reminders_update", command: "moonstone.reminders.update",
-    description: f => `Completes or changes a reminder in the Reminders app on the user's ${f}, by the id the reminders tool lists: mark it done (completed: true) or not, rename it, change its notes, due date, priority or list. Use it when the user says they did something or asks to change a reminder. ${reach(f)}`,
+    description: f => `Completes, changes or deletes a reminder in the Reminders app on the user's ${f}, by the id the reminders tool lists: mark it done (completed: true) or not, rename it, change its notes, due date, priority or list, or delete it (something done is completed, not deleted). Use it when the user says they did something or asks to change or remove a reminder. They approve it on their ${f}, so call it without asking them first. ${reach(f)}`,
     parameters: object({
       id: string("The reminder's id, from the reminders tool."), completed: { type: "boolean" }, title: string(), notes: string("Empty clears them."),
       due: string(`${day} With a time, the reminder alerts then.`), clear_due: { type: "boolean", enum: [true], description: "Removes the due date." },
       list: string("Moves it to the list with this name."), priority: { type: "string", enum: ["none", "low", "medium", "high"] },
+      delete: { type: "boolean", enum: [true], description: "Deletes the reminder, with nothing else sent." },
     }, ["id"]),
   },
   {
     suffix: "contacts", command: "moonstone.contacts.search",
-    description: f => `Searches the user's contacts on their ${f} by name, nickname, company, email or phone number, and returns each match's phone numbers, emails, postal addresses, birthday, job and related people ("mother", "partner"). Use it when the user asks for someone's details, or when you need a number, email or address for someone they name. ${reach(f)}`,
+    description: f => `Searches the user's contacts on their ${f} by name, nickname, company, email or phone number, and returns each match's phone numbers, emails, postal addresses, birthday, job and related people ("mother", "partner"), with an id to change it by. Notes aren't included. Use it when the user asks for someone's details, or when you need a number, email or address for someone they name. ${reach(f)}`,
     parameters: object({ query: string('Words from the name or company ("luca rossi", "dentist"), an email, or part of a phone number.'), limit: { type: "integer", description: "Defaults to 10, at most 25." } }, ["query"]),
+  },
+  {
+    suffix: "contacts_save", command: "moonstone.contacts.save",
+    description: f => `Changes a contact in the user's address book on their ${f}, by the id the contacts tool gives, or adds a new one when there's no id: name, company, job, birthday, phones, emails, postal addresses, websites and related people. Use it when the user asks you to update or save someone's details, or gives you a new number or address for them. Search first, for the id and so nobody is added twice. Only what you send changes, and an empty text clears a name, company, job or birthday. In a list, an entry with current (the old value as the contacts tool lists it) replaces that one, or deletes it with remove: true; an entry without current is added. Send a new address whole. Labels are "home", "work", "mobile", who a related person is ("mother", "partner"), or any word. Notes can't be changed and contacts can't be deleted. The user is shown each detail before and after, so call it without asking them first. ${reach(f)}`,
+    parameters: object({
+      id: string("The contact's id, from the contacts tool. Leave out to add a new contact."),
+      firstName: string(), middleName: string(), lastName: string(), nickname: string(), company: string(), department: string(), jobTitle: string(),
+      birthday: string("1985-04-12, or --04-12 without the year."),
+      phones: contactList({ number: string() }), emails: contactList({ address: string() }),
+      addresses: contactList({ street: string(), city: string(), state: string(), postalCode: string(), country: string() }),
+      urls: contactList({ url: string() }), related: contactList({ name: string() }),
+    }),
   },
   {
     suffix: "alarms", command: "moonstone.alarms.list", mobileOnly: true,
@@ -164,7 +193,7 @@ function target(nodes: Node[], family: Family, command: string, nodeId: unknown)
   const matching = nodes.filter(node => isAppNode(node) && node.deviceFamily === family && node.commands?.includes(command));
   const selected = nodeId === undefined ? matching : matching.filter(node => node.nodeId === nodeId);
   if (selected.length === 0) throw new Error(`Open Moonstone on the ${family}${typeof nodeId === "string" ? ` (${nodeId})` : ""} and turn on sharing in Settings › Connectors › This ${family}, then try again. Send them [This ${family}](moonstone://settings/share-with-agents) to open it in Moonstone on the ${family}.`);
-  if (selected.length > 1) throw new Error(`More than one Moonstone ${family} is connected. Ask the user which device to use and pass its nodeId: ${selected.map(node => `${node.displayName ?? family} (${node.nodeId})`).join(", ")}.`);
+  if (selected.length > 1) throw new Error(`More than one Moonstone ${family} is connected. Ask the user which one to use, by what tells them apart here, and pass its nodeId for the rest of the chat: ${selected.map(node => `${[node.displayName ?? family, node.platform].filter(Boolean).join(", ")} (${node.nodeId})`).join(", ")}.`);
   return selected[0];
 }
 

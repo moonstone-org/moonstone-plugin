@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.15.3 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.16.0 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -73,6 +73,7 @@ Four steps, each in a file you can read:
 - **Failed OpenClaw jobs.** The plugin follows each job's failure alert settings, including Off, the number of consecutive failures and the cooldown. A job without its own setting inherits the gateway's failure alert policy, including Off. With neither setting, the plugin still alerts even if OpenClaw has no destination for the job.
 - **Muted chats:** a device can list muted chats (`mutes: 1`); replies in those chats go out as silent refreshes instead of alerts, while approvals and questions still alert ([protocol](PROTOCOL.md#muted-chats)).
 - **In use elsewhere (OpenClaw):** while Moonstone is active on another of your devices, replies go out as silent refreshes and alert on your other devices after 2.5 minutes if left unread. Approvals and questions show first on the active device and reach the others only if still unanswered a minute later. The plugin reads active devices from your gateway's own presence list, which never leaves your gateway ([protocol](PROTOCOL.md#in-use-elsewhere)).
+- **At the computer (Hermes):** while you're using Moonstone on your Mac, or sent the message from Hermes Desktop or its Webapp and are still at it, replies reach your iPhone and iPad as silent refreshes. The plugin reads who's active from Hermes's own client presence, which never leaves your gateway ([protocol](PROTOCOL.md#on-hermes)).
 - **Requests from other channels:** devices can choose whether approvals and questions from messaging channels such as Telegram or Slack also alert in Moonstone ([protocol](PROTOCOL.md#requests-from-other-channels)).
 - **Live Activities (optional):** follows up to four chats per device on the iPhone and iPad Lock Screen (`liveActivities: 2`). Forwards only generic run phase, step kind and count, and pending-input count on a separate route; conversation text and chat names stay on the sealed route ([protocol](PROTOCOL.md#live-activities-version-2)).
 
@@ -105,13 +106,14 @@ Besides sealed notifications and Live Activities, the plugin bridges a narrow se
 
 | Capability | Gateway | What it accesses and does | Source |
 | --- | --- | --- | --- |
-| **Agent guide** (`moonstone_guide`) | Both | Returns [`guide.md`](guide.md) from disk so agents know what Moonstone can render and link to. Makes no network requests. | [`openclaw/guide.ts`](openclaw/guide.ts), [`hermes/guide.py`](hermes/guide.py) |
+| **Agent guide** (`moonstone_guide`) | Both | Returns [`guide.md`](guide.md) from disk so agents know what Moonstone can render and link to, with what's true on this gateway (its version, the devices sharing with agents, whether its computer shares its screen). Makes no network requests. | [`openclaw/guide.ts`](openclaw/guide.ts), [`hermes/guide.py`](hermes/guide.py) |
 | **Feedback drafts** (`moonstone_feedback`) | Both | Lets an agent draft a bug report as a chat card; sends nothing itself ([details](#feedback-about-moonstone)). | [`openclaw/feedback.ts`](openclaw/feedback.ts), [`hermes/feedback.py`](hermes/feedback.py) |
 | **Device tools** (Share with Agents) | OpenClaw | Registers the fixed `moonstone_iphone_*`, `moonstone_ipad_*`, and `moonstone_mac_*` tool catalog and routes calls to connected Moonstone devices via `node.invoke`. Gateway approvals and each device's sharing and per-agent checks still apply. | [`openclaw/device-tools.ts`](openclaw/device-tools.ts) |
 | **Connector approvals** | OpenClaw | Prompts before an agent calls a connector set to Ask Every Time. | [`openclaw/connector-approvals.ts`](openclaw/connector-approvals.ts) |
 | **Credentials metadata** | OpenClaw | Answers Moonstone's Credentials page with which settings use SecretRefs, the bundled 1Password plugin's rules, and the vault and item names your 1Password service account can read via 1Password's trusted `op` CLI (so 1Password sees that list call). Never reads or returns secret values. | [`openclaw/credentials.ts`](openclaw/credentials.ts) |
 | **Voice notes & speech voices** | OpenClaw | Reads audio transcription config (never keys or arguments) and lists your speech provider's voices (such as ElevenLabs cloned or saved voices) through OpenClaw's own provider code. Names and metadata only. | [`openclaw/voice-notes.ts`](openclaw/voice-notes.ts), [`openclaw/speech-voices.ts`](openclaw/speech-voices.ts) |
-| **Browser pointer drags** | OpenClaw | Performs pointer drags (sliders, press-and-hold, drag-and-drop) when you take over an agent's browser in Moonstone. Owner-only, only while browser control is held, and only into a tab OpenClaw itself lists over loopback debugging. | [`openclaw/browser-pointer.ts`](openclaw/browser-pointer.ts) |
+| **Browser pointer drags** | OpenClaw | Performs pointer drags (sliders, press-and-hold, drag-and-drop) and passes the pointer over the page (hover menus) when you take over an agent's browser in Moonstone. Owner-only, only while browser control is held, and only into a tab OpenClaw itself lists over loopback debugging. | [`openclaw/browser-pointer.ts`](openclaw/browser-pointer.ts) |
+| **Sharp browser stills** | OpenClaw | Takes a sharp picture of the agent's page once it holds still, since OpenClaw's live picture is soft on a phone. Owner-only, only of a tab OpenClaw itself lists, over loopback debugging; it changes nothing on the page. | [`openclaw/browser-still.ts`](openclaw/browser-still.ts) |
 | **Permission requests** (`moonstone_request_permissions`) | OpenClaw | Lets an agent ask you to widen a chat's permission mode via a chat card; changes nothing itself ([details](#permissions)). | [`openclaw/permissions.ts`](openclaw/permissions.ts) |
 | **Tool status** | OpenClaw | Owner-only check of bundled gateway CLIs (such as `gog` accounts and services from an explicit file keyring; never tokens or scopes). | [`openclaw/tool-status.ts`](openclaw/tool-status.ts) |
 | **Automations in chats** | Hermes | Registers the send-only `moonstone` platform so scheduled jobs created in a Moonstone chat write results back into that chat and send a sealed alert. | [`hermes/cron.py`](hermes/cron.py) |

@@ -73,14 +73,19 @@ def for_device(alert, device, now=None):
     if (alert.get("askedIn") and "test" not in alert and device.get("otherChannels") is False
             and alert.get("sessionKey") not in device.get("followed", ())):
         return None
+    kind = alert.get("kind")
+    if kind == "helper" and device.get("helperCompletions") is not True:
+        return None
     muted = device.get("muted")
-    if alert.get("kind") not in ("reply", "room") or not muted or "test" in alert:
+    if kind not in ("reply", "room", "helper") or not muted or "test" in alert:
         return alert
     until = muted.get(alert.get("sessionKey"))
     if until is None and host_key(alert.get("sessionKey")):
         until = muted.get(host_key(alert.get("sessionKey")))
     if until is None or (until != 0 and until <= (time.time() * 1000 if now is None else now)):
         return alert
+    if kind == "helper":
+        return None  # The parent reply brings its own refresh.
     return {"v": 2, "kind": "refresh", "sessionKey": alert["sessionKey"], "agentId": alert.get("agentId")}
 
 
@@ -110,12 +115,15 @@ def registration(value):
         raise ValueError("Expected inbox preference")
     if "rooms" in value and type(value["rooms"]) is not bool:
         raise ValueError("Expected rooms preference")
+    if "helperCompletions" in value and type(value["helperCompletions"]) is not bool:
+        raise ValueError("Expected helper completions preference")
     return {**{key: value[key] for key in ("v", "id", "name", "forwarder", "token", "p256dh", "auth", "text")},
             **({"activities": activities} if activities else {}), **({"muted": muted} if muted else {}),
             **({"otherChannels": value["otherChannels"]} if "otherChannels" in value else {}),
             **({"followed": followed} if followed else {}),
             **({"inbox": value["inbox"]} if "inbox" in value else {}),
-            **({"rooms": value["rooms"]} if "rooms" in value else {})}
+            **({"rooms": value["rooms"]} if "rooms" in value else {}),
+            **({"helperCompletions": value["helperCompletions"]} if "helperCompletions" in value else {})}
 
 
 def same(a, b):

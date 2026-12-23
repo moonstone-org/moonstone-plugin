@@ -20,8 +20,9 @@ import { registerSpeechVoices } from "./speech-voices.js";
 import { registerFeedback } from "./feedback.js";
 import { registerPermissions } from "./permissions.js";
 import { registerBrowserPointer } from "./browser-pointer.js";
+import { registerBrowserStill } from "./browser-still.js";
 
-const VERSION = "0.15.3";
+const VERSION = "0.16.0";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
@@ -85,6 +86,7 @@ export default definePluginEntry({
     /** The agent's browser through this gateway's own `browser.request`, once the service has started. */
     let browserGateway                                                                                                                                ;
     const pointer = registerBrowserPointer(api, () => browserGateway);
+    registerBrowserStill(api, () => browserGateway);
     const log = api.logger;
     const state = join(api.runtime.state.resolveStateDir(process.env), "moonstone");
     const devices = new DeviceFile(join(state, "devices.json"));
@@ -395,6 +397,10 @@ export default definePluginEntry({
         channelRequests: 1,
         // Drags in the agent's browser (`moonstone.browser.pointer`, browser-pointer.ts).
         browserPointer: 1,
+        // The pointer passing over a page with nothing held, through the same method.
+        browserHover: 1,
+        // Sharp stills of the agent's page (`moonstone.browser.still`, browser-still.ts).
+        browserStill: 1,
         // Devices may name their person, so each alerts only for what that person is in (PROTOCOL.md, People).
         people: 1,
         ...(connectorApprovals ? { connectorApprovals: 1 } : {}),

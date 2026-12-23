@@ -139,6 +139,70 @@ test("a drag split across calls keeps one press, and a press left held is let go
   assert.deepEqual(devtools.sent.at(-1), { type: "mouseReleased", x: 9, y: 5, button: "left", buttons: 0, clickCount: 1 });
 });
 
+test("the pointer passing over a page keeps one line to it, and gives way to a press", async () => {
+  const devtools = fakeDevTools();
+  let controlled = true;
+  const { call, pointer } = register((_method, path) => path === "/control" ? { controlled, byYou: false } : { tabs: [{ targetId, wsUrl }] }, devtools.connect);
+  const hover = (x: number) => call({ targetId, gesture: "h1", events: [{ type: "hover", x, y: 5, t: 0 }] });
+  const kinds = () => devtools.sent.map(({ type, x, button, buttons }) => [type, x, button, buttons]);
+
+  // Never mixed with a drag's events, and only while someone holds the browser.
+  assert.equal(parsePointer({ targetId, gesture: "h1", events: [{ type: "hover", x: 1, y: 1, t: 0 }, { type: "down", x: 1, y: 1, t: 1 }] }), undefined);
+  assert.equal(parsePointer({ targetId, gesture: "h1", events: [{ type: "down", x: 1, y: 1, t: 0 }, { type: "hover", x: 1, y: 1, t: 1 }] }), undefined);
+  controlled = false;
+  assert.deepEqual(await hover(1), [false, undefined, { code: "FORBIDDEN", message: "take control of the browser first" }]);
+  assert.deepEqual(devtools.sent, []);
+
+  controlled = true;
+  assert.deepEqual(await hover(10), [true, { sent: 1 }]);
+  assert.deepEqual(await hover(11), [true, { sent: 1 }]);
+  assert.deepEqual(devtools.opened, [wsUrl]);
+  assert.deepEqual(kinds(), [["mouseMoved", 10, "none", 0], ["mouseMoved", 11, "none", 0]]);
+
+  // A press takes over, and while it's held the pointer passing does nothing.
+  assert.deepEqual(await call({ targetId, gesture: "g1", events: [{ type: "down", x: 20, y: 5, t: 0 }] }), [true, { sent: 1 }]);
+  assert.deepEqual(await hover(30), [true, { sent: 0 }]);
+  assert.deepEqual(await call({ targetId, gesture: "g1", events: [{ type: "up", x: 21, y: 5, t: 9 }] }), [true, { sent: 1 }]);
+  assert.deepEqual(kinds().slice(2), [["mouseMoved", 20, "none", 0], ["mousePressed", 20, "left", 1], ["mouseReleased", 21, "left", 0]]);
+  assert.deepEqual(await hover(40), [true, { sent: 1 }]);
+  // Its own gesture's press held, it still moves nothing: that would be a drag.
+  assert.deepEqual(await call({ targetId, gesture: "g2", events: [{ type: "down", x: 41, y: 5, t: 0 }] }), [true, { sent: 1 }]);
+  assert.deepEqual(await call({ targetId, gesture: "g2", events: [{ type: "hover", x: 50, y: 5, t: 0 }] }), [true, { sent: 0 }]);
+  assert.deepEqual(await call({ targetId, gesture: "g2", events: [{ type: "up", x: 41, y: 5, t: 9 }] }), [true, { sent: 1 }]);
+  assert.deepEqual(await hover(42), [true, { sent: 1 }]);
+  // Nothing is held by it, so the plugin stopping lets go of nothing.
+  await pointer.close();
+  assert.equal(devtools.sent.at(-1).type, "mouseMoved");
+});
+
+test("two presses at once over a passing pointer make one drag, and a pointer stops passing once control goes", async () => {
+  const devtools = fakeDevTools();
+  let controlled = true;
+  let gate: Promise<void> | undefined;
+  const { call } = register(async (_method, path) => {
+    await gate;
+    return path === "/control" ? { controlled, byYou: false } : { tabs: [{ targetId, wsUrl }] };
+  }, devtools.connect);
+  let open!: () => void;
+  gate = new Promise<void>((done) => { open = done; });
+  const press = (gesture: string) => call({ targetId, gesture, events: [{ type: "down", x: 5, y: 5, t: 0 }] });
+  const hover = call({ targetId, gesture: "h1", events: [{ type: "hover", x: 1, y: 1, t: 0 }] });
+  const presses = [press("g1"), press("g2")];
+  open();
+  await hover;
+  assert.deepEqual(await presses[0], [true, { sent: 1 }]);
+  assert.deepEqual(await presses[1], [false, undefined, { code: "INVALID_REQUEST", message: "a press is already held" }]);
+  assert.equal(devtools.sent.filter(({ type }) => type === "mousePressed").length, 1);
+  assert.deepEqual(await call({ targetId, gesture: "g1", events: [{ type: "up", x: 5, y: 5, t: 5 }] }), [true, { sent: 1 }]);
+
+  assert.deepEqual(await call({ targetId, gesture: "h1", events: [{ type: "hover", x: 2, y: 1, t: 0 }] }), [true, { sent: 1 }]);
+  controlled = false;
+  await new Promise((done) => setTimeout(done, 550));
+  const before = devtools.sent.length;
+  assert.deepEqual(await call({ targetId, gesture: "h1", events: [{ type: "hover", x: 3, y: 1, t: 0 }] }), [false, undefined, { code: "FORBIDDEN", message: "take control of the browser first" }]);
+  assert.equal(devtools.sent.length, before);
+});
+
 test("a move or release with no press held starts nothing, and two calls at once make one drag", async () => {
   const devtools = fakeDevTools();
   let looked = 0;

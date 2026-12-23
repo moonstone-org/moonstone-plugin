@@ -1,21 +1,24 @@
 // Drags in the agent's browser, for a person who took it over in Moonstone: a slider or puzzle
-// CAPTCHA, a slider, drag and drop. OpenClaw's own input for that person (`browser.request`
-// `POST /operator/input`) takes clicks, keys and text, and no drag, so this presses, moves and
-// releases the mouse in the tab itself, over the DevTools port of the gateway's own Chrome, as
+// CAPTCHA, a slider, drag and drop. And the pointer passing with nothing held, for what a page
+// opens under one (a menu, a hint). OpenClaw's own input for that person (`browser.request`
+// `POST /operator/input`) takes clicks, keys and text, and neither of these, so this presses, moves
+// and releases the mouse in the tab itself, over the DevTools port of the gateway's own Chrome, as
 // OpenClaw's clicks reach it. Only while someone holds the browser's control, which pauses the
 // agent's input; the app sends drags only while it's the one holding it. See README.md.
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 
-export type PointerEvent = { type: "down" | "move" | "up"; x: number; y: number; t: number };
+export type PointerEvent = { type: "down" | "move" | "up" | "hover"; x: number; y: number; t: number };
 /** Reads the browser through this gateway's own `browser.request`: several on one connection, each
  * asked once the one before it answered. */
-type Gateway = { browser: (requests: Array<{ method: string; path: string; query?: Record<string, string> }>) => Promise<any[]> };
+export type Gateway = { browser: (requests: Array<{ method: string; path: string; query?: Record<string, string> }>) => Promise<any[]> };
 /** Opens a DevTools socket: Node's own WebSocket, a fake in tests. */
-type Connect = (url: string) => WebSocket;
+export type Connect = (url: string) => WebSocket;
 
 /** A drag's press with no word from the app this long is let go: the app sends a move at least
  * every few seconds while a finger holds still. */
 const IDLE_MS = 15_000;
+/** The line to a tab the pointer passes over stays this long after the last hover. */
+const HOVER_IDLE_MS = 4_000;
 /** At most this long between two events: the path's own timing, a stall cut short. */
 const MAX_GAP_MS = 250;
 /** Behind the finger by more than this, events go at twice its pace until the page catches up. */
@@ -23,10 +26,13 @@ const LATE_MS = 40;
 /** A drag reads again this often whether someone still holds control and the tab still passes the
  * gateway's rules: control can lapse, or the page navigate somewhere the rules refuse, mid-drag. */
 const RECHECK_MS = 2_000;
+/** Sooner for a pointer only passing, which has no drag to finish and can go on for as long as a hand
+ * moves it. */
+const HOVER_RECHECK_MS = 500;
 
 /** What the app may ask for: a CDP target id, a profile name, the gesture the events belong to
  * (its own id, so one gesture's late moves or release never touch another's press), and the
- * events: a press only first, a release only last. */
+ * events: a press only first, a release only last, a hover only with others. */
 export function parsePointer(params: any): { targetId: string; profile?: string; gesture: string; events: PointerEvent[] } | undefined {
   const { targetId, profile, gesture } = params ?? {};
   if (typeof targetId !== "string" || !/^[A-Fa-f0-9]{16,64}$/u.test(targetId)) return undefined;
@@ -36,7 +42,8 @@ export function parsePointer(params: any): { targetId: string; profile?: string;
   const events: PointerEvent[] = [];
   for (const [index, event] of params.events.entries()) {
     const { type, x, y, t } = event ?? {};
-    if (!["down", "move", "up"].includes(type)) return undefined;
+    if (!["down", "move", "up", "hover"].includes(type)) return undefined;
+    if ((type === "hover") !== (params.events[0]?.type === "hover")) return undefined;
     if ((type === "down" && index > 0) || (type === "up" && index < params.events.length - 1)) return undefined;
     // The page's CSS pixels, as the gateway's own clicks take them.
     if (![x, y].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 16_384)) return undefined;
@@ -208,7 +215,7 @@ class Drag {
       for (const event of events) {
         if (this.ended) throw new Refusal("UNAVAILABLE", "the drag ended");
         if (event.type !== "up") {
-          if (Date.now() - this.checkedAt > RECHECK_MS) {
+          if (Date.now() - this.checkedAt > (event.type === "hover" ? HOVER_RECHECK_MS : RECHECK_MS)) {
             if (!(await this.allowed().catch(() => false))) {
               await this.end();
               throw new Refusal("FORBIDDEN", "take control of the browser first");
@@ -230,7 +237,7 @@ class Drag {
           // Over it first, as a mouse arrives, then pressed.
           await this.mouse("mouseMoved", event.x, event.y, false);
           await this.mouse("mousePressed", event.x, event.y, true);
-        } else if (event.type === "move") {
+        } else if (event.type === "move" || event.type === "hover") {
           const move = this.mouse("mouseMoved", event.x, event.y, this.pressed);
           move.catch(() => {});
           moving.push(move);
@@ -247,8 +254,9 @@ class Drag {
     } finally {
       if (this.ended) {
         // end() lets go and closes.
-      } else if (this.pressed) {
-        this.idle = setTimeout(() => void this.end(), IDLE_MS);
+      } else if (this.pressed || events[0].type === "hover") {
+        // A hand moving a pointer sends the next in a moment: a line opened for each would be slow.
+        this.idle = setTimeout(() => void this.end(), this.pressed ? IDLE_MS : HOVER_IDLE_MS);
         this.idle.unref?.();
       } else {
         this.finish();
@@ -335,24 +343,29 @@ export function registerBrowserPointer(api: Pick<OpenClawPluginApi, "registerGat
     let drag: Drag | undefined;
     try {
       // No await unless one is being set up: a pause here would let a second call start another.
-      // A start that fails fails every call waiting on it, so none goes on to start its own.
+      // A start that fails fails every call waiting on it, so none goes on to start its own. Read
+      // again after each wait: of two calls that waited, the first may be starting another by now.
+      for (let pending = starting.get(targetId); pending; pending = starting.get(targetId)) await pending;
       let held = drags.get(targetId);
-      const pendingStart = held ? undefined : starting.get(targetId);
-      if (pendingStart) held = await pendingStart;
       const events = asked.events;
       const pressing = events[0].type === "down";
+      const hovering = events[0].type === "hover";
       // A second press on a press held is refused, and leaves the held one as it is.
       if (pressing && held?.pressClaimed) return respond(false, undefined, { code: "INVALID_REQUEST", message: "a press is already held" });
+      // Nor does the pointer passing while a button is held, whoever's: it would drag.
+      if (hovering && held?.pressClaimed) return respond(true, { sent: 0 });
       if (held && held.gesture !== gesture) {
         // A late move or release of a gesture already let go of touches another's drag nothing.
-        if (!pressing) return respond(true, { sent: 0 });
+        if (!pressing && !hovering) return respond(true, { sent: 0 });
+        // The one it takes over from was only passing.
+        void held.end();
         held = undefined;
       }
       drag = held;
       if (!drag) {
         // Nothing held here: a move or release whose press is gone goes nowhere, and a new drag
         // starts at its press.
-        if (!pressing) return respond(true, { sent: 0 });
+        if (!pressing && !hovering) return respond(true, { sent: 0 });
         const pending = start(targetId, profile, gesture);
         starting.set(targetId, pending);
         try {

@@ -13,8 +13,8 @@ DESCRIPTION = ("Reference for Moonstone (the iPhone, iPad and Mac app the person
                "where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, "
                "appearance, widgets, connectors), and in-app links. Always call this before answering any question "
                "about Moonstone, its features, where to find or change an app setting (such as call voice, "
-               "notifications, or connecting a service), what you can do here, or when the user wants a service or "
-               "capability you have no tools for.")
+               "notifications, or connecting a service), what you can do here or on their device (reminders, events, "
+               "contacts, alarms, Health), or when the user wants a service or capability you have no tools for.")
 SCHEMA = {"name": NAME, "description": DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
 GUIDE = Path(__file__).with_name("guide.md")
 

@@ -11,7 +11,7 @@ const candidates = [new URL("../guide.md", import.meta.url), new URL("../../guid
 
 export const guideToolName = "moonstone_guide";
 
-export const guideDescription = "Reference for Moonstone (the iPhone, iPad and Mac app the person is chatting with you in): features, where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, appearance, widgets, connectors), and in-app links. Always call this before answering any question about Moonstone, its features, where to find or change an app setting (such as call voice, notifications, or connecting a service), what you can do here, before handing the person your browser, or when the user wants a service or capability you have no tools for.";
+export const guideDescription = "Reference for Moonstone (the iPhone, iPad and Mac app the person is chatting with you in): features, where settings live (calls, voice, reading aloud, voice notes, notifications, models, permissions, appearance, widgets, connectors), and in-app links. Always call this before answering any question about Moonstone, its features, where to find or change an app setting (such as call voice, notifications, or connecting a service), what you can do here or on their device (reminders, events, contacts, alarms, Health), before handing the person your browser, when you're asked to use the computer or its screen and the `computer` tool is missing or fails, when they want to see or use that screen themselves, or when the user wants a service or capability you have no tools for.";
 
 /** The first OpenClaw whose agents add an online service and start its sign-in from a chat (the
  * `openclaw` tool's `connectMcpServer`, a server's `connect` tool), which the guide's Connectors
@@ -20,7 +20,7 @@ export const guideDescription = "Reference for Moonstone (the iPhone, iPad and M
 const CHAT_CONNECT_VERSION = [2026, 12, 1]         ;
 
 /** The first OpenClaw whose `ask_user` takes `requiredAction`, which the app opens as the agent's
- * browser with Take Control. Before it the call is refused, so the guide has agents say an update
+ * browser with Control. Before it the call is refused, so the guide has agents say an update
  * is needed instead (DEV-1136). */
 const BROWSER_HANDOFF_VERSION = [2026, 11, 10]         ;
 
@@ -76,11 +76,16 @@ export function registerGuideTool(api                                           
       lines.push(isAtLeast(openclaw, BROWSER_HANDOFF_VERSION)
         ? "- It hands your browser to the person with `ask_user`'s `requiredAction`."
         : `- It can't hand over your browser: \`ask_user\` takes \`requiredAction\` from OpenClaw ${BROWSER_HANDOFF_VERSION.join(".")}.`);
+      // `desktop.host.enabled`, which the app turns on for them from the same link.
+      const shares = (api.runtime?.config?.current?.()                                                              )?.desktop?.host?.enabled === true;
+      lines.push(shares
+        ? "- This computer shares its screen with them: `[Watch my screen](moonstone://screen)` opens it."
+        : "- This computer doesn't share its screen with them yet: `[Watch my screen](moonstone://screen)` offers to turn that on.");
       try {
         const { nodes } = await api.runtime.nodes.list({ connected: true });
         const sharing = nodes.filter(node => isAppNode(node                                   ))
           .map(node => (node                             ).deviceFamily ?? node.displayName ?? "a device");
-        lines.push(sharing.length ? `- Sharing with agents right now: ${sharing.join(", ")}.` : "- No Moonstone device is sharing with agents right now.");
+        lines.push(sharing.length ? `- Sharing with agents right now: ${sharing.join(", ")}.` : "- No Moonstone device is connected to share with agents right now. An iPhone or iPad is only while Moonstone is open on it, so this alone doesn't mean sharing is off.");
       } catch {
         // The guide still answers without the live line.
       }

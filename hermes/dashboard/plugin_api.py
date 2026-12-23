@@ -5,10 +5,12 @@ observer on every request, so unload/reload cannot leave a stale delivery worker
 """
 
 import asyncio
+from functools import lru_cache
 import importlib.util
 import json
 import logging
 from pathlib import Path
+import sqlite3
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -28,18 +30,18 @@ def observer():
     return service
 
 
-async def body(request, what="registration", limit=64 * 1024):
+async def body(request, what="registration", limit=64 * 1024, too_large=413):
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
         if len(raw) > limit:
-            raise HTTPException(413, f"{what.capitalize()} too large")
+            raise HTTPException(too_large, f"{what.capitalize()} too large")
     try:
         value = json.loads(raw)
         if not isinstance(value, dict):
             raise ValueError()
         return value
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, RecursionError):
         raise HTTPException(400, f"Invalid {what}") from None
 
 
@@ -96,18 +98,13 @@ async def test(device_id: str, request: Request):
 # Each route runs in the requested profile's scope (`?profile=`), on the launch profile's dashboard
 # or a sibling's plugin host, so the home and the sign-in are that profile's.
 
-_calls_module = None
-
-
-def calls():
-    """Load the call record alongside the dashboard router."""
-    global _calls_module
-    if _calls_module is None:
-        spec = importlib.util.spec_from_file_location("moonstone_dashboard_calls", Path(__file__).parent.parent / "calls.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _calls_module = module
-    return _calls_module
+@lru_cache(maxsize=None)
+def sibling(name):
+    """The dashboard loads this router outside the agent plugin's package."""
+    spec = importlib.util.spec_from_file_location("moonstone_dashboard_" + name, Path(__file__).parent.parent / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def hermes_home():
@@ -118,7 +115,7 @@ def hermes_home():
 @router.get("/calls/record")
 async def calls_record(session: str = ""):
     try:
-        return await asyncio.to_thread(calls().Records(hermes_home()).read, session)
+        return await asyncio.to_thread(sibling("calls").Records(hermes_home()).read, session)
     except ValueError:
         raise HTTPException(400, "Invalid call record request") from None
     except OSError:
@@ -129,9 +126,56 @@ async def calls_record(session: str = ""):
 async def calls_file(request: Request):
     value = await body(request, "call record")
     try:
-        added = await asyncio.to_thread(calls().Records(hermes_home()).add, value)
+        added = await asyncio.to_thread(sibling("calls").Records(hermes_home()).add, value)
     except ValueError:
         raise HTTPException(400, "Invalid call record") from None
     except OSError:
         raise HTTPException(503, "Call record unavailable") from None
     return {"added": added}
+
+
+@router.post("/device-tools/{device_id}/pending")
+async def pending(device_id: str, request: Request):
+    from hermes_constants import profile_name_for_home
+    value = await body(request, "device registration", limit=16384)
+    home = hermes_home()
+    store = sibling("device_writes").Store(home, profile_name_for_home(home) or "custom")
+    try:
+        return await asyncio.to_thread(store.pending, device_id, value)
+    except ValueError:
+        raise HTTPException(400, "Invalid device registration") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Device store unavailable") from None
+
+
+@router.post("/device-tools/{device_id}/begin/{request_id}")
+async def begin(device_id: str, request_id: str):
+    writes = sibling("device_writes")
+    try:
+        await asyncio.to_thread(writes.Store(hermes_home()).begin, device_id, request_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid device request") from None
+    except KeyError:
+        raise HTTPException(404, "Unknown device request") from None
+    except writes.Conflict:
+        raise HTTPException(409, "Device request expired or cancelled") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Device store unavailable") from None
+    return {"ok": True}
+
+
+@router.post("/device-tools/{device_id}/results/{request_id}")
+async def complete(device_id: str, request_id: str, request: Request):
+    value = await body(request, "device result", limit=256000, too_large=400)
+    writes = sibling("device_writes")
+    try:
+        await asyncio.to_thread(writes.Store(hermes_home()).complete, device_id, request_id, value)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid device result") from None
+    except KeyError:
+        raise HTTPException(404, "Unknown device request") from None
+    except writes.Conflict:
+        raise HTTPException(409, "Device request expired, cancelled or under another lease") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Device store unavailable") from None
+    return {"ok": True}

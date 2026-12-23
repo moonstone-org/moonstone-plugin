@@ -18,10 +18,10 @@ from .cron import CronDelivery, adapter as cron_adapter
 from .device_requests import DeviceRequests
 from .inbox import InboxWatcher
 from .rooms import RoomWatcher, is_room_session
-from . import feedback, guide
+from . import device_writes, feedback, guide, presence
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.21.1"
+VERSION = "0.22.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -74,7 +74,7 @@ def _prompt_section(session_info):
 
 def reply_kind(ctx, session, platform):
     # A helper runs as platform `subagent` in a copy of its parent turn's context, so the client
-    # checks below would read its parent chat's. Its parent's own reply is the one that alerts. See
+    # checks below would read its parent chat's. Only subagent_stop can send a helper alert. See
     # README.md, "What could break between Hermes releases".
     if platform == "subagent" or session.startswith("subagent:") or is_room_session(platform, ctx=ctx):
         return None
@@ -219,6 +219,9 @@ class Notifications:
         if devices is not None:
             self.activities.sync()
         self.replies = {}
+        # A background helper can outlive the turn that started it. Keep only the parent
+        # route, never its instructions or output, and bound entries lost to missing stops.
+        self.helpers = {}
         # Turns that dispatched a background helper via `delegate_task`, keyed by `("turn", turn_id)`
         # when Hermes supplies a turn id (surviving mid-turn compression) else `("session", session_id)`.
         self.delegated = {}
@@ -261,6 +264,29 @@ class Notifications:
             sid for sid in (routed, session_id if isinstance(session_id, str) and session_id else None) if sid
         )]
 
+    def helper_started(self, parent_session_id="", parent_subagent_id=None, child_session_id="", **_):
+        # The submitting client is still available here, even for a Moonstone turn in a
+        # Desktop-created chat. Nested helpers belong to the direct helper's work.
+        if not isinstance(child_session_id, str) or not child_session_id:
+            return
+        surface = getattr(self.ctx, "session_surface", None)
+        eligible = (not parent_subagent_id and isinstance(parent_session_id, str) and parent_session_id
+                    and self.ctx.current_cron_execution() is None
+                    and reply_kind(self.ctx, parent_session_id, surface() if surface else "") == "reply")
+        with self.lock:
+            # Even an ineligible child must not fall through as a reply on an inherited platform.
+            self.helpers[child_session_id] = parent_session_id if eligible else None
+            while len(self.helpers) > 512:
+                self.helpers.pop(next(iter(self.helpers)))
+
+    def helper_stopped(self, child_session_id="", child_status="", **_):
+        if not isinstance(child_session_id, str):
+            return
+        with self.lock:
+            parent = self.helpers.pop(child_session_id, None)
+        if parent and child_status == "completed":
+            self.route("helper", parent)
+
     def started(self, session_id="", turn_id=None, task_id="", parent_session_id="", platform="", session_key="", **_):
         if is_room_session(platform, ctx=self.ctx, session_key=session_key):
             return
@@ -295,6 +321,10 @@ class Notifications:
             self.delegated[key] = True
             while len(self.delegated) > 128:
                 self.delegated.pop(next(iter(self.delegated)))
+
+    def write_waiting(self, session_id, store, request, status):
+        if session_id and not is_room_session("local", ctx=self.ctx):
+            self.requests.write_waiting(session_id, self._activity_keys(session_id), store, request, status)
 
     def resolved(self, request_id="", session_id="", platform="", session_key="", **_):
         if is_room_session(platform, ctx=self.ctx, session_key=session_key):
@@ -368,6 +398,8 @@ class Notifications:
         if (isinstance(assistant_response, str) and isinstance(session_id, str)
                 and reply_kind(self.ctx, session_id, platform) == "reply"):
             with self.lock:
+                if session_id in self.helpers:
+                    return
                 # Keep only text needed by the fixed-size record, never history or prompts.
                 self.replies[(session_id, turn_id)] = assistant_response[:2048]
                 while len(self.replies) > 128:
@@ -385,6 +417,7 @@ class Notifications:
             by_turn = self.delegated.pop(("turn", turn_id), False) if (turn_id is not None and turn_id != "") else False
             by_session = self.delegated.pop(("session", session_id), False) if (isinstance(session_id, str) and session_id) else False
             delegated = by_turn or by_session
+            child = session_id in self.helpers
         if not isinstance(session_id, str) or not session_id or interrupted or not (completed or failed):
             return
         cron = self.ctx.current_cron_execution()
@@ -396,6 +429,8 @@ class Notifications:
             elif hasattr(self, "inbox"):
                 self.inbox.note_cron_ended()
             return
+        if child:
+            return  # Only subagent_stop reports the actual outcome to the parent.
         kind = reply_kind(self.ctx, session_id, platform)
         if kind == "reply" and delegated and completed and not failed and _chat_alerts_follow_ups(session_id, platform):
             # Hermes runs top-level `delegate_task` in the background and tells the model to end
@@ -404,11 +439,24 @@ class Notifications:
             # whose `turn_client()` Hermes clears on automation wakes, or stateless `api_server`).
             # See README.md, "What could break between Hermes releases".
             kind = "refresh"
+        if kind == "reply" and self.at_computer():
+            # The person is at a computer that shows them this reply: it lands as a silent refresh,
+            # as in a muted chat (`presence.py`). See README.md, "What could break between Hermes releases".
+            LOG.info("Moonstone reply push quiet: the person is at a computer")
+            kind = "refresh"
         if kind:
             fields = {"title": "New reply"} if kind == "reply" else {}
             if kind == "reply" and body:
                 fields["body"] = body
             self.route(kind, session_id, **fields)
+
+    def at_computer(self):
+        turn_client = getattr(self.ctx, "turn_client", None)
+        try:
+            sender = turn_client() if callable(turn_client) else None
+        except Exception:
+            sender = None
+        return presence.at_computer(presence.read(self.ctx), sender)
 
     def human(self, kind="", request_id="", session_id="", session_key="", prompt="", platform="", **_):
         if not request_id or kind not in ("approval", "clarify"):
@@ -455,7 +503,8 @@ class Notifications:
         devices = self.devices.all()
         deliveries = self.delivery.deliveries
         return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "localActivities": 1, "mutes": 1,
-                "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "devices": [
+                "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "deviceTools": 1,
+                "helperCompletions": 1, "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
 
@@ -559,6 +608,7 @@ def register(ctx):
     ctx.register_hook("post_tool_call", notifications.tool_finished)
     guide.register(ctx, VERSION)
     feedback.register(ctx)
+    device_writes.register(ctx, get_hermes_home, notifications)
     ctx.register_platform("moonstone", "Moonstone", adapter_factory=lambda config: cron_adapter(notifications.cron, config),
                           check_fn=lambda: True, cron_deliver_env_var="MOONSTONE_HOME_CHANNEL",
                           standalone_sender_fn=notifications.cron.send,
@@ -567,6 +617,8 @@ def register(ctx):
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("moonstone", _prompt_section, position="after_memory")
     ctx.register_hook("pre_llm_call", notifications.started)
+    ctx.register_hook("subagent_start", notifications.helper_started)
+    ctx.register_hook("subagent_stop", notifications.helper_stopped)
     ctx.register_hook("post_llm_call", notifications.capture)
     ctx.register_hook("on_session_end", notifications.ended)
     ctx.register_hook("on_human_input_request", notifications.human)

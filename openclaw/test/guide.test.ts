@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { guideToolName, registerGuideTool, stripSection } from "../guide.ts";
 
-function harness(list: () => Promise<any>, openclaw?: string) {
+function harness(list: () => Promise<any>, openclaw?: string, config?: any) {
   let factory: any;
   let names: string[] = [];
-  registerGuideTool({ registerTool: (registered: any, options: any) => { factory = registered; names = options.names; }, runtime: { version: openclaw, nodes: { list } } } as any, "9.9.9");
+  registerGuideTool({ registerTool: (registered: any, options: any) => { factory = registered; names = options.names; }, runtime: { version: openclaw, nodes: { list }, config: { current: () => config } } } as any, "9.9.9");
   return { names, tool: () => factory({ sessionKey: "agent:juno:ios-native-chat" })[0] };
 }
 
@@ -54,6 +54,13 @@ test("the guide says whether this OpenClaw can hand over the agent's browser, by
   assert.match(await text("2026.10.7"), /- It can't hand over your browser: `ask_user` takes `requiredAction` from OpenClaw 2026\.11\.10\./);
   assert.match(await text(), /It can't hand over your browser/);
   assert.match(await text("2026.10.7"), /can't hand over your browser, skip that call/);
+});
+
+test("the guide sends them to the computer's screen, shared yet or not", async () => {
+  const text = async (config?: any) => (await harness(async () => ({ nodes: [] }), "2026.12.8", config).tool().execute("call-1", {})).content[0].text;
+  assert.match(await text({ desktop: { host: { enabled: true } } }), /- This computer shares its screen with them: `\[Watch my screen\]\(moonstone:\/\/screen\)` opens it\./);
+  assert.match(await text({}), /- This computer doesn't share its screen with them yet: .* offers to turn that on\./);
+  assert.match(await text(), /doesn't share its screen with them yet/);
 });
 
 test("stripSection drops only the requested ## section without mangling neighbors or code fences", () => {

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { feedbackCue, registerDeviceTools } from "../device-tools.ts";
 
 const sessionKey = "agent:juno:ios-native-chat";
-const commands = ["moonstone.health.summary", "moonstone.health.log", "moonstone.location.current", "moonstone.calendar.events", "moonstone.calendar.add", "moonstone.reminders.list", "moonstone.reminders.add", "moonstone.reminders.update", "moonstone.contacts.search", "moonstone.alarms.list", "moonstone.alarms.create", "moonstone.timers.start", "moonstone.alarms.cancel", "moonstone.topics.list", "moonstone.chats.update", "moonstone.places.show"];
+const commands = ["moonstone.health.summary", "moonstone.health.log", "moonstone.location.current", "moonstone.calendar.events", "moonstone.calendar.add", "moonstone.calendar.update", "moonstone.reminders.list", "moonstone.reminders.add", "moonstone.reminders.update", "moonstone.contacts.search", "moonstone.contacts.save", "moonstone.alarms.list", "moonstone.alarms.create", "moonstone.timers.start", "moonstone.alarms.cancel", "moonstone.topics.list", "moonstone.chats.update", "moonstone.places.show"];
 const device = (nodeId = "phone-1", deviceFamily = "iPhone", overrides = {}) => ({ nodeId, deviceFamily, displayName: nodeId, clientId: "openclaw-ios", clientMode: "node", connected: true, commands, ...overrides });
 
 function harness() {
@@ -38,8 +38,8 @@ test("the fixed catalog survives no devices, connection, disconnection and shari
   const h = harness();
   const snapshot = () => h.tools().map(({ name, description, parameters }: any) => ({ name, description, parameters }));
   const offline = snapshot();
-  assert.equal(offline.length, 41);
-  for (const [family, count] of [["iphone", 16], ["ipad", 16], ["mac", 9]] as const) assert.equal(offline.filter(({ name }: any) => name.startsWith(`moonstone_${family}_`)).length, count);
+  assert.equal(offline.length, 47);
+  for (const [family, count] of [["iphone", 18], ["ipad", 18], ["mac", 11]] as const) assert.equal(offline.filter(({ name }: any) => name.startsWith(`moonstone_${family}_`)).length, count);
   assert.equal(offline.some(({ name }: any) => /^moonstone_mac_(health|health_log|location|alarms|alarms_set|timers_start|alarms_cancel)$/.test(name)), false);
   h.nodes = [device()];
   assert.deepEqual(snapshot(), offline);
@@ -108,8 +108,8 @@ test("only a connected Moonstone node of the exact family declaring the command 
 
 test("multiple devices fail closed unless an exact nodeId selects one", async () => {
   const h = harness();
-  h.nodes = [device("phone-1"), device("phone-2"), device("mac-1", "Mac")];
-  await assert.rejects(h.tool().execute("call-1", {}), /More than one Moonstone iPhone.*phone-1.*phone-2/);
+  h.nodes = [device("phone-1", "iPhone", { platform: "iOS 27.2.0" }), device("phone-2", "iPhone", { platform: "iOS 27.2.1" }), device("mac-1", "Mac")];
+  await assert.rejects(h.tool().execute("call-1", {}), /More than one Moonstone iPhone.*iOS 27\.2\.0 \(phone-1\).*iOS 27\.2\.1 \(phone-2\)/);
   assert.equal(h.invocations.length, 0);
   await h.tool().execute("call-2", { nodeId: "phone-2", archived: true });
   assert.equal(h.invocations[0].nodeId, "phone-2");

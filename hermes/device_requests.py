@@ -32,14 +32,17 @@ MOONSTONE_DEVICE = re.compile(r"^(iPhone|iPad|Mac) \(Moonstone\)$")
 WORDS = {
     "calendar.events": "read your Calendar",
     "calendar.create": "add an event to your Calendar",
+    "calendar.update": "change an event in your Calendar",
     "reminders.list": "read your Reminders",
     "reminders.create": "add a reminder",
     "reminders.complete": "complete a reminder",
     "reminders.update": "change a reminder",
+    "reminders.delete": "delete a reminder",
     "health.summary": "read your Health data",
     "health.log": "log to Health",
     "location.current": "see your location",
     "contacts.search": "look up a contact",
+    "contacts.save": "change a contact",
     "alarms.list": "see the alarms and timers it set",
     "alarms.create": "set an alarm",
     "timers.start": "start a timer",
@@ -115,6 +118,19 @@ class DeviceRequests:
             store = Path(self.home()) / STORE
         except Exception:
             store = None
+        self._watch(session, keys, store, request)
+
+    def write_waiting(self, session, keys, store, request, status):
+        """Our write tool is still running, so it can name its own store and device directly."""
+        match = MOONSTONE_DEVICE.fullmatch(request["name"])
+        # Only the connector edits reminders. Our reminders.update always deletes one.
+        operation = "reminders.delete" if request["operation"] == "reminders.update" else request["operation"]
+        self._watch(session, keys, store, {**request, "status": status, "operation": operation,
+                                           "family": match.group(1) if match else "device"})
+
+    def _watch(self, session, keys, store, request):
+        if not keys:
+            return
         now = self.now()
         with self.lock:
             if self.closed:
