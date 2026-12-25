@@ -22,15 +22,24 @@ import { registerPermissions } from "./permissions.js";
 import { registerBrowserPointer } from "./browser-pointer.js";
 import { registerBrowserStill } from "./browser-still.js";
 
-const VERSION = "0.16.0";
+const VERSION = "0.16.1";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
 /** Bumped whenever a device needs something new from this plugin. PROTOCOL.md. */
 const PROTOCOL = 2;
 
-/** The last alert sent to a device: enough for its app to tell a working route from a broken one. */
+/** The last alert sent to a device: enough for its app to tell a working route from a broken one.
+ * `error`, beside status 0: why no answer came (`noAnswerCode`). */
 
+
+/** Why a send got no answer, as a code and never the error's text, which can name an address: the
+ * network's own (`ENOTFOUND`, a certificate's), which `fetch` keeps in its error's cause, else the
+ * error's name (`TimeoutError`). */
+function noAnswerCode(error     )         {
+  const code = error?.cause?.code ?? error?.code;
+  return typeof code === "string" ? code : String(error?.name ?? "Error");
+}
 
 /** The gateway's presence list, read on a connection that lasts one request: a backend connection
  * adds no presence entry of its own and is sent no events. Undefined when it can't be read within
@@ -113,22 +122,26 @@ export default definePluginEntry({
         // The relay answers within about 4 s; two tries stay inside the app's 15 s wait on a Send Test.
         signal: AbortSignal.timeout(7_000),
       });
-      const note = (status        ) => {
+      const note = (status        , error         ) => {
         // Silent pushes may be dropped by iOS as it likes, so only alerts say how the route is doing.
-        if (message.kind !== "refresh") deliveries.set(device.id, { seq: stamped.seq, status, at: Date.now() });
+        // A send that waited out its tries never speaks over a newer one's answer.
+        if (message.kind !== "refresh" && (deliveries.get(device.id)?.seq ?? 0) < stamped.seq) deliveries.set(device.id, { seq: stamped.seq, status, at: Date.now(), ...(error ? { error } : {}) });
       };
       let response          ;
       try {
         // One more try after a 502 (APNs failed) or no answer at all (a timeout, a dropped connection).
         // It's the same sealed body and seq: the forwarder sends it once if Apple took the first,
         // and the device opens it once even if both arrive.
-        const first = await post().catch(() => undefined);
+        let failure         ;
+        const first = await post().catch((error) => { failure = error; return undefined; });
         // Not after a stop: what was asked before it ends with the first try.
-        if (stopped && !first) throw new Error("stopped");
+        if (stopped && !first) throw failure;
         response = first && (first.status !== 502 || stopped) ? first : await post();
       } catch (error) {
-        note(0);
-        throw error;
+        const code = noAnswerCode(error);
+        note(0, code);
+        // Named for the log: whatever went wrong, fetch's own words are only "fetch failed".
+        throw new Error(`no answer from the forwarder (${code})`, { cause: error });
       }
       note(response.status);
       // 404 stays: that's a forwarder without this route, which says nothing about the device.
@@ -431,7 +444,8 @@ export default definePluginEntry({
       if (!device) return respond(false, undefined, { code: "INVALID_REQUEST", message: "unknown device" });
       // `test` is the app's own nonce: a test passes on this alert, not on any alert that shows up.
       const test = typeof params?.test === "string" ? params.test.slice(0, 64) : undefined;
-      const status = await deliver(device, { v: 2, kind: "reply", title: "Moonstone notifications", body: "Sealed on your gateway, opened on this device.", test }).catch(() => 0);
+      const status = await deliver(device, { v: 2, kind: "reply", title: "Moonstone notifications", body: "Sealed on your gateway, opened on this device.", test })
+        .catch((error) => { log.warn(`moonstone: send failed: ${error}`); return 0; });
       respond(true, { status });
     }, { scope: "operator.write" });
 

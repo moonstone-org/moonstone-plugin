@@ -121,7 +121,11 @@ class _Sessions:
             return False
         # The list row leaves out `model_config`, which marks a delegate child.
         delegated = self.store.sessions.get_model_config_value(session, '_delegate_from')
-        return _is_listed(row.source, row.hidden, {'_delegate_from': delegated})
+        title = row.title
+        if row.hidden and not title:
+            # A compaction that starts a new session hands the title on to it.
+            title = getattr(self.store.sessions.list_row(self.tip(session)), 'title', None)
+        return _is_listed(row.source, row.hidden, {'_delegate_from': delegated}, title)
 
     def tip(self, session):
         return self.store.lineage.tip(session)
@@ -154,7 +158,11 @@ class _LegacySessions:
         if row is None:
             return False
         # The list row leaves out `model_config`, which marks a delegate child.
-        return _is_listed(row.get('source'), row.get('hidden'), (self.db.get_session(session) or {}).get('model_config'))
+        title = row.get('title')
+        if row.get('hidden') and not title:
+            # A compaction that starts a new session hands the title on to it.
+            title = (self.db.get_session_list_row(self.tip(session)) or {}).get('title')
+        return _is_listed(row.get('source'), row.get('hidden'), (self.db.get_session(session) or {}).get('model_config'), title)
 
     def tip(self, session):
         return self.db.get_compression_tip(session) or session
@@ -175,20 +183,23 @@ class _LegacySessions:
 
 # Sessions Hermes runs for its own work, which Moonstone doesn't list as chats.
 _INTERNAL_SOURCES = frozenset({'cron', 'subagent', 'sub_agent', 'delegate', 'kanban'})
+# The title Hermes keeps for an agent's one standing chat, hidden from its lists.
+_BOT_CHAT = 'Bot Chat'
 
 
-def _is_listed(source, hidden, model_config=None):
+def _is_listed(source, hidden, model_config=None, title=None):
     """A session with this stored source, visibility and creation config is a chat Moonstone lists, begun
     on any surface: an automation asked for from Moonstone in a terminal or Telegram chat posts there too
     (app issue #657). Hidden ones (a bot's room) and Hermes's own work stay out, as they do of the app's
-    list, a delegate child too, which keeps its parent's source and says so in `model_config`."""
+    list, a delegate child too, which keeps its parent's source and says so in `model_config`. An agent's
+    Bot Chat is hidden too, but Moonstone opens it from the agent's face."""
     if isinstance(model_config, str):
         try:
             model_config = json.loads(model_config)
         except ValueError:
             model_config = None
     delegated = isinstance(model_config, dict) and bool(model_config.get('_delegate_from'))
-    return not hidden and not delegated and source not in _INTERNAL_SOURCES
+    return (not hidden or title == _BOT_CHAT) and not delegated and source not in _INTERNAL_SOURCES
 
 
 class NotAppChat(Exception):

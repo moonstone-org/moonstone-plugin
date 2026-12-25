@@ -21,7 +21,7 @@ from .rooms import RoomWatcher, is_room_session
 from . import device_writes, feedback, guide, presence
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -58,6 +58,28 @@ PLATFORM_HINT = (
 )
 
 
+# Without it, an agent asked to open something said the host has no display (Haiku 5.5, v1.1.0), as its
+# tools do while its screen is off, and the person never learned they could turn it on.
+SCREEN_HINT = (
+    " You have a desktop of your own on this computer, which the person can turn on, watch and use in Moonstone. "
+    "It's off until someone turns it on, and then you seem to have no display: when a task needs one, say so and "
+    "send them [Turn on my screen](moonstone://screen) on a line of its own."
+)
+
+
+def _has_screen():
+    """Whether Hermes can give this profile a desktop on this host. Hermes's own check, private to it: see
+    README.md, "What could break between Hermes releases"."""
+    try:
+        try:
+            from bots.desktop import runtime
+        except ImportError:  # v0.22
+            from tools.bot_desktop import runtime
+        return runtime.is_supported_host() and not runtime.missing_binaries()
+    except Exception:
+        return False
+
+
 def _prompt_section(session_info):
     """Inject Moonstone's hint on Gateway Webapp chats (`source="gui"`, `client="moonstone"`),
     which Hermes maps to platform `"desktop"` so `register_platform`'s `platform_hint` doesn't run.
@@ -68,7 +90,7 @@ def _prompt_section(session_info):
     if session_info.get("platform") == "moonstone":
         return ""
     if session_info.get("client") == "moonstone":
-        return PLATFORM_HINT
+        return PLATFORM_HINT + (SCREEN_HINT if _has_screen() else "")
     return ""
 
 
@@ -92,7 +114,7 @@ def reply_kind(ctx, session, platform):
     if platform == "desktop":
         turn_client = getattr(ctx, "turn_client", None)
         sender = turn_client() if turn_client is not None else None
-        if isinstance(sender, dict) and sender.get("name") == "moonstone":
+        if isinstance(sender, dict) and presence.is_moonstone(sender.get("name")):
             return "reply"
     return "refresh"
 
@@ -439,24 +461,23 @@ class Notifications:
             # whose `turn_client()` Hermes clears on automation wakes, or stateless `api_server`).
             # See README.md, "What could break between Hermes releases".
             kind = "refresh"
-        if kind == "reply" and self.at_computer():
-            # The person is at a computer that shows them this reply: it lands as a silent refresh,
-            # as in a muted chat (`presence.py`). See README.md, "What could break between Hermes releases".
-            LOG.info("Moonstone reply push quiet: the person is at a computer")
-            kind = "refresh"
         if kind:
             fields = {"title": "New reply"} if kind == "reply" else {}
             if kind == "reply" and body:
                 fields["body"] = body
+            if kind == "reply" and (in_use := self.in_use()) is not None:
+                # Devices other than the one in use get it as a silent refresh, as in a muted chat
+                # (`presence.py`). See README.md, "What could break between Hermes releases".
+                fields["inUse"] = in_use
             self.route(kind, session_id, **fields)
 
-    def at_computer(self):
+    def in_use(self):
         turn_client = getattr(self.ctx, "turn_client", None)
         try:
             sender = turn_client() if callable(turn_client) else None
         except Exception:
             sender = None
-        return presence.at_computer(presence.read(self.ctx), sender)
+        return presence.uses(presence.read(self.ctx), sender)
 
     def human(self, kind="", request_id="", session_id="", session_key="", prompt="", platform="", **_):
         if not request_id or kind not in ("approval", "clarify"):
@@ -504,7 +525,7 @@ class Notifications:
         deliveries = self.delivery.deliveries
         return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "localActivities": 1, "mutes": 1,
                 "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "deviceTools": 1,
-                "helperCompletions": 1, "devices": [
+                "helperCompletions": 1, "deviceUse": 1, "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
 

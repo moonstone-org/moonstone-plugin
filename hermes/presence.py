@@ -1,4 +1,4 @@
-"""Whether the person is at a computer that shows them a reply, so their phone's push can stay quiet.
+"""Which of a person's devices a reply should alert, so the ones they aren't on stay quiet.
 
 Read from Hermes's client presence (`ctx.active_clients()`, v1.0.6 on): one entry per live connection
 with the label it announced (`name`, `kind`), seconds since the person's last input there
@@ -7,14 +7,19 @@ their attention itself (`can_alert`). It follows the app's own rule for OpenClaw
 the app): of this person's devices in use in the last two minutes, the one used most recently
 alerts, and two used within 30 s of each other both alert, never neither.
 
-A computer counts when it's Moonstone on a Mac (`name` `moonstone`, `kind` `desktop`) that reported
-itself in use (`can_alert` True, sent only while its alerts are on), since it posts its own alert for
-every Moonstone chat, or when the turn itself was sent from a computer (Hermes
-Desktop, the Webapp or Moonstone's Mac), which is the person watching for that reply there, as
-Hermes's own mobile connector decides. Moonstone's iPhone and iPad (`kind` `mobile`) say they're in
-use while the app is on screen; one used as recently as that computer keeps the push audible.
+- **An iPhone or iPad** (`kind` `mobile`) says it's in use while the app is on screen. Hermes doesn't
+  say which device a connection is, so the app puts it in its name, `moonstone.<tag>`, the tag made
+  from the id it registered here with (`tag`). It quiets the others while it says it can alert. One
+  without a tag of a device registered here (an older app) may be any of them, so it quiets none, and
+  its use counts as every device's own.
+- **A computer** quiets every iPhone and iPad used less recently when it's Moonstone on a Mac (`name`
+  `moonstone`, `kind` `desktop`) that reported itself in use (`can_alert` True, sent only while its
+  alerts are on), since it posts its own alert for every Moonstone chat, or when the turn itself was
+  sent from a computer (Hermes Desktop, the Webapp or Moonstone's Mac), which is the person watching
+  for that reply there, as Hermes's own mobile connector decides.
 """
 
+import hashlib
 import math
 
 # The app's `AlertQuiet.recent` and `AlertQuiet.beat`.
@@ -26,6 +31,17 @@ CLIENT_NAME = "moonstone"
 
 class _Malformed(Exception):
     pass
+
+
+def tag(device_id):
+    """What the app puts after `moonstone.` for the device registered as `device_id`
+    (`SealedLedger.deviceHashPrefix` in the app)."""
+    return hashlib.sha256(device_id.encode()).hexdigest()[:8]
+
+
+def is_moonstone(name):
+    """Whether a connection's label is Moonstone's, with a device's tag or without."""
+    return isinstance(name, str) and name.partition(".")[0] == CLIENT_NAME
 
 
 def _idle(entry):
@@ -65,36 +81,56 @@ def _sender_kind(turn_client):
     return _label(turn_client, "kind")
 
 
-def at_computer(clients, turn_client=None):
-    """Whether a reply's push should stay quiet: a computer that counts (see above) was used in the
-    last `RECENT` seconds, more recently than any of Moonstone's phones and tablets by over `BEAT`.
-    Anything Hermes didn't answer in its own shape says no, so a push is never lost to it."""
+def uses(clients, turn_client=None):
+    """When each client that matters to a reply's alert was last used, in seconds: `computer`, the
+    computer that counts (see above), `phones` by tag, and `alerting`, those of `phones` that can
+    alert. None when Hermes answered in a shape not its own, so a push is never lost to it."""
     if not isinstance(clients, (list, tuple)):
-        return False
+        return None
+    computer, phones, alerting = math.inf, {}, {}
     try:
         from_computer = _sender_kind(turn_client) in COMPUTER_KINDS
-        computer = phone = None
         for entry in clients:
             if not isinstance(entry, dict) or any(key not in entry for key in _KEYS):
                 raise _Malformed
-            idle, kind, ours = _idle(entry), _label(entry, "kind"), _label(entry, "name") == CLIENT_NAME
-            can_alert = entry.get("can_alert")
+            idle, kind, name = _idle(entry), _label(entry, "kind"), _label(entry, "name")
+            ours, can_alert = is_moonstone(name), entry.get("can_alert")
             if can_alert is not None and not isinstance(can_alert, bool):
                 raise _Malformed
             if idle is None:
                 continue
-            # Moonstone's Mac counts only on its own report (`can_alert` True): with its alerts off it
+            # Moonstone counts only on its own report (`can_alert` True): with its alerts off it
             # sends none, and a reply quieted here would reach the person nowhere. Hermes Desktop and
             # the Webapp count as Hermes's mobile connector counts them, unless they say they can't alert.
             reaches = can_alert is True if ours else can_alert is not False
             if kind in COMPUTER_KINDS and (ours or from_computer):
-                if reaches and idle < RECENT:
-                    computer = idle if computer is None else min(computer, idle)
+                if reaches:
+                    computer = min(computer, idle)
             elif ours and kind == "mobile":
-                phone = idle if phone is None else min(phone, idle)
+                device = name.partition(".")[2]
+                phones[device] = min(phones.get(device, math.inf), idle)
+                if reaches:
+                    alerting[device] = min(alerting.get(device, math.inf), idle)
     except _Malformed:
-        return False
-    return computer is not None and (phone is None or phone > computer + BEAT)
+        return None
+    return {"computer": computer, "phones": phones, "alerting": alerting}
+
+
+def quieted(use, devices):
+    """The ids of the registered `devices` a reply should reach silently, given `uses`: another
+    device or a computer was used in the last `RECENT` seconds, more recently by over `BEAT`."""
+    if use is None:
+        return set()
+    tags = {device["id"]: tag(device["id"]) for device in devices}
+    unnamed = min((idle for device, idle in use["phones"].items() if device not in tags.values()), default=math.inf)
+    quiet = set()
+    for device_id, mine in tags.items():
+        here = min(use["phones"].get(mine, math.inf), unnamed)
+        # Only a device registered here gets this reply's alert in the others' place.
+        elsewhere = min([use["computer"], *(use["alerting"].get(other, math.inf) for other in tags.values() if other != mine)])
+        if elsewhere < RECENT and here > elsewhere + BEAT:
+            quiet.add(device_id)
+    return quiet
 
 
 def read(ctx):

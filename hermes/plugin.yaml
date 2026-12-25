@@ -1,6 +1,24 @@
 name: moonstone
-version: 0.22.0
+version: 0.23.0
 description: Device-sealed notifications for Moonstone, with no plaintext sent to the forwarder, optional call transcript sync, and feedback to Moonstone you approve word for word.
 manifest_version: 2
 api_version: 1
 license: MIT
+provides_tools:
+  - moonstone_calendar_update
+  - moonstone_contact_save
+  - moonstone_feedback
+  - moonstone_guide
+  - moonstone_reminder_delete
+provides_hooks:
+  - on_human_input_request
+  - on_human_input_resolved
+  - on_room_member_activity
+  - on_session_end
+  - on_session_prompt
+  - post_llm_call
+  - post_tool_call
+  - pre_llm_call
+  - pre_tool_call
+  - subagent_start
+  - subagent_stop

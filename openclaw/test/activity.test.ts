@@ -216,7 +216,7 @@ test("actual plugin registration and lifecycle hooks handle silent, abort, error
   const folder = mkdtempSync(join(tmpdir(), "moonstone-plugin-hooks-")), methods = new Map(), hooks = new Map(), observers: any[] = [], posts: any[] = [];
   let event: any, transcript: any, service: any;
   const original = globalThis.fetch, realDateNow = Date.now;
-  const mock: any = { clients: observers, definePluginEntry: (p: any) => p };
+  const mock: any = { clients: observers, definePluginEntry: (p: any) => p }, logged: string[] = [];
   (globalThis as any).__moonstoneActivityTest = mock;
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
     .replace(/import .* from "openclaw\/plugin-sdk\/gateway-runtime";/u, 'const { createOperatorApprovalsGatewayClient, GatewayClient, resolveGatewayAuth } = globalThis.__moonstoneActivityTest;')
@@ -229,7 +229,7 @@ test("actual plugin registration and lifecycle hooks handle silent, abort, error
   globalThis.fetch = (async (url, options) => { posts.push({ url, body: JSON.parse(options!.body as string) }); return new Response(null, { status: 200 }); }) as any;
   try {
     const plugin = (await import(pathToFileURL(join(folder, "plugin.mjs")).href)).default;
-    plugin.register({ registerTool() {}, logger: { warn() {} }, runtime: { state: { resolveStateDir: () => folder }, events: { onAgentEvent: (fn: any) => { event = fn; return () => {}; }, onSessionTranscriptUpdate: (fn: any) => { transcript = fn; return () => {}; } } }, registerGatewayMethod: (name: string, fn: any) => methods.set(name, fn), on: (name: string, fn: any) => hooks.set(name, fn), registerService: (value: any) => service = value });
+    plugin.register({ registerTool() {}, logger: { warn: (line: string) => logged.push(line) }, runtime: { state: { resolveStateDir: () => folder }, events: { onAgentEvent: (fn: any) => { event = fn; return () => {}; }, onSessionTranscriptUpdate: (fn: any) => { transcript = fn; return () => {}; } } }, registerGatewayMethod: (name: string, fn: any) => methods.set(name, fn), on: (name: string, fn: any) => hooks.set(name, fn), registerService: (value: any) => service = value });
     let result: any;
     const call = (method: string, params = {}) => methods.get(`moonstone.notifications.${method}`)({ params, client: { connect: { scopes: ["operator.admin"] } }, respond: (ok: boolean, value: any) => { assert.ok(ok); result = value; } });
     call("status"); assert.equal(result.liveActivities, 2); assert.equal(result.localActivities, 1); assert.equal(result.protocol, 2); assert.equal(result.version, JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version); assert.equal(result.mutes, 1);
@@ -252,7 +252,26 @@ test("actual plugin registration and lifecycle hooks handle silent, abort, error
       assert.ok(bounds.length >= 2 && bounds.every((ms) => ms * 2 < 15_000), `${bounds}`);
       stalls = 2; await call("test", { id: d.id, test: "again" });
       assert.equal(result.status, 0);
-      call("status"); assert.equal(result.devices[0].delivery.status, 0);
+      // The app says why from the code beside it: a timeout's name here, the network's own code below.
+      call("status"); assert.equal(result.devices[0].delivery.status, 0); assert.equal(result.devices[0].delivery.error, "TimeoutError");
+      const reached = globalThis.fetch;
+      globalThis.fetch = (async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND relay.moonstone.chat"), { code: "ENOTFOUND" }) }); }) as any;
+      const heard = logged.length;
+      transcript({ target: { sessionKey: d.activities![0].sessionKey }, messageId: "unreachable", message: { role: "assistant", content: [{ type: "text", text: "Private words" }], model: "gateway-injected", provider: "openclaw" } });
+      for (let i = 0; i < 20 && logged.length === heard; i++) await new Promise(setImmediate);
+      assert.deepEqual(logged.slice(heard), ["moonstone: send failed: Error: no answer from the forwarder (ENOTFOUND)"]);
+      call("status"); assert.equal(result.devices[0].delivery.status, 0); assert.equal(result.devices[0].delivery.error, "ENOTFOUND");
+      // An alert still waiting on its tries when a later one gets through leaves that one's answer standing.
+      let fail = () => {}, late = 0;
+      globalThis.fetch = (async () => { late++; await new Promise<void>((done) => { fail = done; }); throw new TypeError("fetch failed", { cause: { code: "ETIMEDOUT" } }); }) as any;
+      const waiting = call("test", { id: d.id, test: "waiting" });
+      globalThis.fetch = (async () => new Response(null, { status: 200 })) as any;
+      await call("test", { id: d.id, test: "newer" });
+      globalThis.fetch = (async () => { late++; throw new TypeError("fetch failed", { cause: { code: "ETIMEDOUT" } }); }) as any;
+      fail(); await waiting; assert.equal(late, 2);
+      call("status"); assert.equal(result.devices[0].delivery.status, 200);
+      globalThis.fetch = reached; stalls = 0; await call("test", { id: d.id, test: "back" });
+      call("status"); assert.equal(result.devices[0].delivery.status, 200); assert.ok(!("error" in result.devices[0].delivery));
     } finally { globalThis.fetch = ordinary; AbortSignal.timeout = timeout; }
     const fire = async (runId: string, data: any) => { event({ sessionKey: d.activities![0].sessionKey, runId, stream: "lifecycle", data }); await new Promise(setImmediate); };
     // If only the phone saw the run, its terminal event must not push-start a fresh card.

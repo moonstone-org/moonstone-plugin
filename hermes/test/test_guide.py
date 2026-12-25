@@ -1,5 +1,8 @@
+import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 # The suite loads the plugin as a package of its own (`test_notifications`).
 if __package__:
@@ -43,11 +46,25 @@ class GuideTest(unittest.TestCase):
         self.assertIn("moonstone_guide", PLATFORM_HINT)
 
     def test_prompt_section_injects_hint_for_gateway_webapp_moonstone_chats_only(self):
-        self.assertEqual(_prompt_section({"platform": "desktop", "client": "moonstone"}), PLATFORM_HINT)
+        with patch("moonstone_test_plugin._has_screen", return_value=False):
+            self.assertEqual(_prompt_section({"platform": "desktop", "client": "moonstone"}), PLATFORM_HINT)
         self.assertEqual(_prompt_section({"platform": "moonstone", "client": "moonstone"}), "")
         self.assertEqual(_prompt_section({"platform": "desktop", "client": "desktop"}), "")
         self.assertEqual(_prompt_section({"platform": "telegram", "client": ""}), "")
         self.assertEqual(_prompt_section(None), "")
+
+    def test_an_agent_with_a_screen_of_its_own_knows_it_can_be_turned_on(self):
+        def desktop(supported, missing):
+            runtime = SimpleNamespace(is_supported_host=lambda: supported, missing_binaries=lambda: missing)
+            package = SimpleNamespace(runtime=runtime)
+            return patch.dict(sys.modules, {"bots": SimpleNamespace(desktop=package), "bots.desktop": package, "bots.desktop.runtime": runtime})
+        chat = {"platform": "desktop", "client": "moonstone"}
+        with desktop(True, []):
+            self.assertIn("moonstone://screen", _prompt_section(chat))
+            self.assertEqual(_prompt_section({"platform": "desktop", "client": "desktop"}), "")
+        for supported, missing in ((False, []), (True, ["Xvnc"])):
+            with desktop(supported, missing):
+                self.assertEqual(_prompt_section(chat), PLATFORM_HINT)
 
     def test_strip_section_drops_only_requested_section_and_respects_fences(self):
         sample = "# Title\r\n\r\n## Shared\r\n\r\nKeep.\r\n\r\n## Drop\r\n\r\n```md\r\n## KeepNext\r\n```\r\n\r\n### Sub\r\n\r\nGone.\r\n\r\n## KeepNext\r\n\r\nStill here.\r\n"

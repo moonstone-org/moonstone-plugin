@@ -1,4 +1,5 @@
 import base64
+import errno
 import hashlib
 import hmac
 import importlib.util
@@ -6,12 +7,14 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import socket
 import struct
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -729,6 +732,20 @@ class DeliveryTests(unittest.TestCase):
             self.delivery.send(self.device, self.alert)
         self.assertEqual(self.delivery.deliveries[self.device["id"]]["status"], 0)
         self.assertTrue(self.devices.all())
+
+    def test_no_answer_says_why_by_code_and_the_next_answer_drops_it(self):
+        failures = [(urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided")), "gaierror"),
+                    (urllib.error.URLError(OSError(errno.ENETUNREACH, "Network is unreachable")), errno.errorcode[errno.ENETUNREACH]),
+                    (TimeoutError("timed out"), "TimeoutError")]
+        for failure, code in failures:
+            with patch.object(self.delivery.http, "open", side_effect=failure), self.assertRaises(OSError), \
+                    self.assertLogs("moonstone.notifications", "WARNING") as logs:
+                self.delivery.send(self.device, self.alert)
+            health = self.delivery.deliveries[self.device["id"]]
+            self.assertEqual((health["status"], health["error"]), (0, code))
+            self.assertEqual([record.getMessage() for record in logs.records], [f"Moonstone push failed ({code})"])
+        self.assertEqual(self.delivery.send(self.device, self.alert), 200)
+        self.assertNotIn("error", self.delivery.deliveries[self.device["id"]])
 
     def test_a_sequence_only_goes_up_past_a_clock_set_back_and_across_restarts(self):
         first = self.devices.next_seq()

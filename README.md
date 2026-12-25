@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.16.0 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.16.1 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -73,7 +73,7 @@ Four steps, each in a file you can read:
 - **Failed OpenClaw jobs.** The plugin follows each job's failure alert settings, including Off, the number of consecutive failures and the cooldown. A job without its own setting inherits the gateway's failure alert policy, including Off. With neither setting, the plugin still alerts even if OpenClaw has no destination for the job.
 - **Muted chats:** a device can list muted chats (`mutes: 1`); replies in those chats go out as silent refreshes instead of alerts, while approvals and questions still alert ([protocol](PROTOCOL.md#muted-chats)).
 - **In use elsewhere (OpenClaw):** while Moonstone is active on another of your devices, replies go out as silent refreshes and alert on your other devices after 2.5 minutes if left unread. Approvals and questions show first on the active device and reach the others only if still unanswered a minute later. The plugin reads active devices from your gateway's own presence list, which never leaves your gateway ([protocol](PROTOCOL.md#in-use-elsewhere)).
-- **At the computer (Hermes):** while you're using Moonstone on your Mac, or sent the message from Hermes Desktop or its Webapp and are still at it, replies reach your iPhone and iPad as silent refreshes. The plugin reads who's active from Hermes's own client presence, which never leaves your gateway ([protocol](PROTOCOL.md#on-hermes)).
+- **In use elsewhere (Hermes):** while you're using Moonstone on another iPhone or iPad or on your Mac, or sent the message from Hermes Desktop or its Webapp and are still at it, replies reach your other devices as silent refreshes. The plugin reads who's active from Hermes's own client presence, which never leaves your gateway ([protocol](PROTOCOL.md#on-hermes)).
 - **Requests from other channels:** devices can choose whether approvals and questions from messaging channels such as Telegram or Slack also alert in Moonstone ([protocol](PROTOCOL.md#requests-from-other-channels)).
 - **Live Activities (optional):** follows up to four chats per device on the iPhone and iPad Lock Screen (`liveActivities: 2`). Forwards only generic run phase, step kind and count, and pending-input count on a separate route; conversation text and chat names stay on the sealed route ([protocol](PROTOCOL.md#live-activities-version-2)).
 

@@ -61,6 +61,11 @@ class Store:
             return self.db.set_session_hidden(session, True)
         self.store.sessions.set_hidden(session, True)
 
+    def entitle(self, session, title):
+        if self.store is None:
+            return self.db.set_session_title(session, title)
+        self.store.sessions.set_title(session, title)
+
     def delegate(self, session, parent, source):
         """A delegate child as Hermes makes one: its parent's source, marked in model_config."""
         config = {'_delegate_from': parent}
@@ -247,6 +252,10 @@ def probe():
         db.create_session('cron-session', source='cron')
         db.create_session('room-session', source='bot_room')
         store.hide('room-session')
+        # The standing chat Hermes's own apps keep with an agent, hidden as they make it.
+        db.create_session('bot-chat-session', source='cli')
+        store.entitle('bot-chat-session', 'Bot Chat')
+        store.hide('bot-chat-session')
         # Hermes's own delegate child keeps its parent's source and says what it is in model_config.
         store.delegate('delegate-session', 'terminal-session', 'cli')
         # (deliver, routed from a Moonstone chat, routed from any other surface). Hermes's own
@@ -284,6 +293,7 @@ def probe():
         # Asked from Moonstone in a chat begun elsewhere, a dashboard turn with no lane of its own: the
         # result goes into that chat, never into one of Hermes's own sessions or one that's gone.
         for chat, expected in (('terminal-session', 'moonstone:terminal-session'), ('telegram-session', 'moonstone:telegram-session'),
+                               ('bot-chat-session', 'moonstone:bot-chat-session'),
                                ('cron-session', None), ('room-session', None), ('delegate-session', None),
                                ('missing-session', None)):
             set_session_vars(source='tui', session_id=chat, session_key=chat, ui_session_id='tab', cron_session='')
@@ -466,6 +476,17 @@ def probe():
         posted = db.get_messages('terminal-session')[-1]
         assert posted['content'] == 'Check the basil' and posted['display_metadata']['moonstone_automation'] is True
         assert alerts[-1]['sessionKey'] == 'agent:default:terminal-session' and alerts[-1]['kind'] == 'reply'
+        # Moonstone opens the hidden Bot Chat from its agent's face, so results land there too, and
+        # still do once a compaction carries it on.
+        assert asyncio.run(observer.cron.send(None, 'bot-chat-session', 'Water the fern'))['success']
+        observer.cron.flush()
+        assert 'Water the fern' in db.get_messages('bot-chat-session')[-1]['content']
+        assert alerts[-1]['sessionKey'] == 'agent:default:bot-chat-session' and alerts[-1]['kind'] == 'reply'
+        store.compress('bot-chat-session', 'bot-chat-next', 'Earlier: the fern')
+        store.entitle('bot-chat-next', 'Bot Chat')  # Hermes hands the title on with it.
+        assert asyncio.run(observer.cron.send(None, 'bot-chat-session', 'Repot the fern'))['success']
+        observer.cron.flush()
+        assert 'Repot the fern' in db.get_messages('bot-chat-next')[-1]['content']
         asyncio.run(check_terminal_reset(home, db, store, observer.cron, alerts))
         if importlib.util.find_spec('gateway.session_client'):  # The client label, Hermes 0.23.5 on.
             asyncio.run(check_webapp_chats(plugin, home, db, store, observer.cron))

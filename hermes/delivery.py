@@ -1,5 +1,6 @@
 """Private device file and bounded, off-hook forwarding. No Hermes or Moonstone imports."""
 
+import errno
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from .locking import locked
 from .seal import decode, encode, seal
 from .activity import NEWER_FIELDS, activities_registration
+from .presence import quieted
 
 LOG = logging.getLogger("moonstone.notifications")
 
@@ -86,6 +88,11 @@ def for_device(alert, device, now=None):
         return alert
     if kind == "helper":
         return None  # The parent reply brings its own refresh.
+    return refresh(alert)
+
+
+def refresh(alert):
+    """The silent push that stands in for a reply's alert: the app still reads it."""
     return {"v": 2, "kind": "refresh", "sessionKey": alert["sessionKey"], "agentId": alert.get("agentId")}
 
 
@@ -241,6 +248,17 @@ class Devices:
                     os.unlink(temp)
 
 
+def no_answer(error):
+    """Why a send got no answer, as a code and never the error's text, which can name an address: the
+    system's own for a plain OSError (`ENETUNREACH`), else the error's name (`gaierror`, no DNS answer;
+    `TimeoutError`; `SSLCertVerificationError`)."""
+    cause = getattr(error, "reason", None) if isinstance(error, urllib.error.URLError) else error
+    if not isinstance(cause, BaseException):
+        cause = error
+    code = errno.errorcode.get(cause.errno) if type(cause) is OSError else None
+    return code or type(cause).__name__
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # Never send a forward token to another URL.
@@ -350,9 +368,13 @@ class Delivery:
                     continue
                 # A Live Activity row showing an ask's chat never stands in for its alert: the row's
                 # Needs you is no notification, and the relay taking it doesn't mean the card shows.
-                for device in self.devices.all():
+                devices = self.devices.all()
+                quiet = quieted(alert.pop("inUse", None), devices)
+                if quiet:
+                    LOG.info("Moonstone reply push quiet on %d of %d devices: the person is on another", len(quiet), len(devices))
+                for device in devices:
                     try:
-                        outgoing = for_device(alert, device)
+                        outgoing = refresh(alert) if device["id"] in quiet else for_device(alert, device)
                         if outgoing is not None:
                             self.send(device, outgoing)
                     except Exception:
@@ -371,9 +393,10 @@ class Delivery:
         # Only the latest alert counts; iOS may drop silent refreshes freely.
         return self.devices.deliveries()
 
-    def note(self, device, alert, seq, code):
+    def note(self, device, alert, seq, code, error=None):
         if alert["kind"] != "refresh":
-            self.devices.note_delivery(device, {"seq": seq, "status": code, "at": int(time.time() * 1000)})
+            self.devices.note_delivery(device, {"seq": seq, "status": code, "at": int(time.time() * 1000),
+                                                **({"error": error} if error else {})})
 
     def send(self, device, alert):
         seq = self.devices.next_seq()
@@ -381,8 +404,10 @@ class Delivery:
         payload.pop("askedIn", None)  # Only the gateway uses the channel to decide who gets it.
         try:
             code = self._post(device, payload)
-        except Exception:
-            self.note(device, alert, seq, 0)
+        except Exception as error:
+            why = no_answer(error)
+            LOG.warning("Moonstone push failed (%s)", why)
+            self.note(device, alert, seq, 0, why)
             raise
         self.note(device, alert, seq, code)
         return code
