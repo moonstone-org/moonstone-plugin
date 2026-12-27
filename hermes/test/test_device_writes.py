@@ -146,9 +146,14 @@ class WritesTests(unittest.TestCase):
         self.assertEqual(self.store.pending("mac", PHONE)["requests"][0]["arguments"], args)
         self.assertEqual(self.store.pending("phone", PHONE)["requests"][0]["operation"], "calendar.update")
         for bad in ({"new": "?"}, {"phones": [{"remove": 1}]}, {"urls": [{"address": "x"}]}, {"company": "x" * 32000},
-                    {"firstName": None}, {"device_id": ".."}, {"addresses": "here"}):
+                    {"firstName": None}, {"device_id": ".."}, {"addresses": "here"},
+                    {"id": "a", "delete": False}, {"id": "a", "duplicateId": "b", "delete": False}):
             with self.assertRaises(ValueError):
                 self.store.enqueue("contacts.save", bad)
+        # What the alert for a request nobody claimed yet says is asked.
+        for sent, asked in (({"id": "a", "delete": True}, "contacts.delete"), ({"id": "a", "duplicateId": "b"}, "contacts.merge"),
+                            ({"id": "a", "firstName": "A"}, "contacts.save")):
+            self.assertEqual(self.store.enqueue("contacts.save", {**sent, "device_id": "mac"})["operation"], asked)
         with self.assertRaises(ValueError):
             self.store.enqueue("calendar.update", {"delete": True})
         with self.assertRaises(ValueError):

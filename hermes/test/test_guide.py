@@ -72,6 +72,7 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.strip_section(sample, "KeepNext"), "# Title\n\n## Shared\n\nKeep.\n\n## Drop\n\n```md\n## KeepNext\n```\n\n### Sub\n\nGone.")
         self.assertEqual(guide.strip_section(sample, "Missing"), sample.replace("\r\n", "\n").rstrip())
 
+    # Caught the two plugins shipping different guides in #1605: keep it through any clean-up.
     def test_ships_the_same_guide_as_the_openclaw_plugin(self):
         here = Path(guide.__file__).parent
         self.assertEqual((here / "guide.md").read_text(encoding="utf-8"), (here.parent / "guide.md").read_text(encoding="utf-8"),

@@ -37,8 +37,13 @@ TOOLS = {
         "Search first, for the id and so nobody is added twice. Only what you send changes, and an empty text clears a name, company, job or birthday. "
         "In a list, an entry with current (the old value as mobile_contacts_search lists it) replaces that one, or deletes it with remove: true. "
         'An entry without current is added. Send a new address whole. Labels are "home", "work", "mobile", who a related person is '
-        '("mother", "partner"), or any word. Notes can\'t be changed and contacts can\'t be deleted.',
-        {**_strings("id", "firstName", "middleName", "lastName", "nickname", "company", "department", "jobTitle"),
+        '("mother", "partner"), or any word. To merge two cards for the same person, send the one to keep as id and the other as '
+        "duplicateId: the card kept gets every detail it lacks, the other is deleted, and anything else you send changes the merged card, "
+        "such as a phone to remove. To delete a contact the user no longer wants, send its id with delete: true and nothing else. "
+        "Notes can't be read or changed.",
+        {"duplicateId": {"type": "string", "description": "Only to merge: the id of the duplicate, which is deleted. Its details go into id's card."},
+         "delete": {"type": "boolean", "enum": [True], "description": "Deletes the contact, with only its id sent."},
+         **_strings("id", "firstName", "middleName", "lastName", "nickname", "company", "department", "jobTitle"),
          "birthday": {"type": "string", "description": "1985-04-12, or --04-12 without the year."},
          "phones": _details("number"), "emails": _details("address"),
          "addresses": _details("street", "city", "state", "postalCode", "country"),
@@ -66,7 +71,7 @@ def _valid(value, field):
         return isinstance(value, dict) and all(k in fields and _valid(v, fields[k]) for k, v in value.items())
     if kind == "array":
         return isinstance(value, list) and all(_valid(v, field["items"]) for v in value)
-    return isinstance(value, str if kind == "string" else bool)
+    return isinstance(value, str if kind == "string" else bool) and value in field.get("enum", [value])
 
 
 def _identifier(value):
@@ -228,7 +233,10 @@ class Store:
             request_id, expires = uuid.uuid4().hex, self.clock() + TTL
             db.execute("""INSERT INTO requests(id, device, operation, arguments, expires, status)
                           VALUES(?,?,?,?,?,'pending')""", (request_id, choices[0]["id"], operation, encoded, expires))
-            return {"id": request_id, "operation": operation, "name": choices[0]["name"], "expires": expires}
+            # What the waiting alert says is asked.
+            asked = ("contacts.delete" if arguments.get("delete") else "contacts.merge" if "duplicateId" in arguments
+                     else operation) if operation == "contacts.save" else operation
+            return {"id": request_id, "operation": asked, "name": choices[0]["name"], "expires": expires}
 
     def cancel(self, request_id):
         """Whether nothing was or will be written."""

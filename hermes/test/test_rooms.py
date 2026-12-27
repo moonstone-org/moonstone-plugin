@@ -87,6 +87,8 @@ def _insert_room(db: Path, room_id: str, name: str, members: list[dict], next_se
 def _append_event(db: Path, room_id: str, seq: int, event_id: str, kind: str, actor: dict, payload: dict):
     conn = sqlite3.connect(str(db))
     try:
+        # One write per event, as Hermes makes them, but none waits for the disk: a long room took 8 s on Windows.
+        conn.execute("PRAGMA synchronous = OFF")
         conn.execute(
             "INSERT INTO hosted_room_events "
             "(room_id, seq, event_id, kind, actor_json, authority_epoch, payload_json, created_at) "
@@ -199,7 +201,7 @@ class BotRoomHookSuppressionTests(unittest.TestCase):
                 self.assertEqual(wakes, ["", "request.opened"])
 
                 status = notifications.status()
-                self.assertEqual(status["version"], "0.23.0")
+                self.assertEqual(status["version"], "0.24.0")
                 self.assertEqual(status["groupRooms"], 1)
             finally:
                 notifications.close()

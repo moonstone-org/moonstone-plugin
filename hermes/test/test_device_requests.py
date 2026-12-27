@@ -133,15 +133,16 @@ class DeviceRequestTests(unittest.TestCase):
         self.clock.tick(20)
         store = Path(self.home.name) / "moonstone-devices.db"
         self.requests.status = lambda path, request: self.statuses.get(request) if path == store else "unknown"
-        for operation, words in (("contacts.save", "change a contact"), ("calendar.update", "change an event in your Calendar"),
+        for operation, words in (("contacts.save", "change a contact"), ("contacts.delete", "delete a contact"),
+                                 ("contacts.merge", "merge two contacts"), ("calendar.update", "change an event in your Calendar"),
                                  ("reminders.update", "delete a reminder")):
             request = {"id": operation, "operation": operation, "name": "Mac (Moonstone)", "expires": 1320}
             self.statuses[operation] = "pending"
             for _ in range(2):
                 self.requests.write_waiting("ios-native-test", [SESSION], store, request, "pending")
             self.assertIn(words, self.alerts[-1][2]["body"])
-        self.assertEqual(len(self.alerts), 3)
-        self.assertEqual(self.events[-1]["needsYou"], 3)
+        self.assertEqual(len(self.alerts), 5)
+        self.assertEqual(self.events[-1]["needsYou"], 5)
         self.activities.end(SESSION, "run", "stopped")
         self.statuses.clear()
         self.clock.tick(3)

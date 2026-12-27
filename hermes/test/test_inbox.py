@@ -569,7 +569,8 @@ class InboxDeliveryAndPrivacyTests(unittest.TestCase):
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # Closing waits out one poll, half a second by default.
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
         origin = f"http://127.0.0.1:{self.server.server_port}"
         self.priv_text, d1 = recipient(origin)

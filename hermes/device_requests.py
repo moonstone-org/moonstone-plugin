@@ -43,6 +43,8 @@ WORDS = {
     "location.current": "see your location",
     "contacts.search": "look up a contact",
     "contacts.save": "change a contact",
+    "contacts.delete": "delete a contact",
+    "contacts.merge": "merge two contacts",
     "alarms.list": "see the alarms and timers it set",
     "alarms.create": "set an alarm",
     "timers.start": "start a timer",
