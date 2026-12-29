@@ -32,12 +32,12 @@ Both plugins have zero runtime dependencies of their own, so you can read every 
 
 ## Install
 
-Moonstone can install and update the plugin for you from **Settings › your gateway › Notifications › Moonstone Plugin** (on OpenClaw with owner access, or on Hermes). To install it yourself:
+Moonstone can install and update the plugin for you from **Settings › your gateway › Notifications › Moonstone Plugin** on iPhone and iPad (on OpenClaw with owner access, or on Hermes). The Mac takes no push alerts, so its gateway pages have no Notifications: it installs the plugin on OpenClaw as you set up **Settings › your gateway › Share with Agents**, and the chat list says when your agents' tools need a newer one. To install it yourself:
 
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.17.0 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.17.1 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
@@ -55,7 +55,7 @@ A first install goes live immediately on Hermes `0.22.7` and later, in the dashb
 
 ### Then, in Moonstone
 
-Open **Settings › your gateway › Notifications › Moonstone Plugin** and turn on **Use the Plugin**. The app finds the plugin and registers your device over its own gateway connection, so you never copy a key by hand. **Send Test** passes only if this device opened the sealed alert.
+On iPhone or iPad, open **Settings › your gateway › Notifications › Moonstone Plugin** and turn on **Use the Plugin**. The app finds the plugin and registers your device over its own gateway connection, so you never copy a key by hand. **Send Test** passes only if this device opened the sealed alert.
 
 If the plugin stops working, the chat list shows a notice. Moonstone never quietly falls back to plain relay alerts.
 
@@ -83,6 +83,10 @@ The exact wire format, padding, replay window, and forwarder answers are in [`PR
 
 The `cron_changed` hook omits the job's failure policy and alert time. The plugin reads them from the scheduler's synchronous `getJob` on the hook context. OpenClaw stamps `state.lastFailureAlertAtMs` when it starts a new alert, even if delivery fails. Retrying delivery leaves that stamp alone. If a release removes this lookup or omits the run time, the plugin falls back to its own retry and repair waits.
 
+### What could break between Hermes releases
+
+Who started a chat (`people.py`) is read from Hermes's own store, since no hook or route gives it: `persistence_assembly`'s bindings (`conversation_ids`, `binding_marks`, `receipt` and its `request_id`), the session row's `parent_session_id`, `hidden` and `model_config._branched_from`, `profile_scope` for the profile of the chat an agent was tagged in, and `cron.jobs`. If a release moves any of these, `people` leaves the plugin's status or a chat names nobody: everyone sees it and gets its alerts, as before 0.25.0. `test/test_people.py` checks them against a real Hermes (`MOONSTONE_HERMES_SOURCE`).
+
 ## Privacy and limits
 
 ### What this protects
@@ -96,7 +100,7 @@ The `cron_changed` hook omits the job's failure policy and alert time. The plugi
 - **The app sees your chats.** You trust the Moonstone app with what it shows you, as with any client. This plugin takes our server out of the notification path, not the app.
 - **Apple and our server still know when to wake your device.** They see that a push is on its way and whether it's an alert or a silent refresh, plus generic Live Activity progress if you opt in. Never what a message says.
 - **The plugin runs inside your gateway.** It sees your alerts and powers the local gateway capabilities listed below. Every line is in this repo, with no external runtime dependencies.
-- **It's for one owner, or people who trust each other.** On OpenClaw, each person's devices receive alerts only for the chats they're in, by an id the app keeps. That sorts alerts rather than isolating access: any device registered with the plugin could ask for alerts from any agent on the gateway.
+- **It's for one owner, or people who trust each other.** Each person's devices receive alerts only for the chats they're in, by a random id the app keeps. The plugin saves that id on your gateway, with the ids of the chats the person joined. That sorts alerts rather than isolating access: any device registered with the plugin could ask for alerts from any agent on the gateway.
 
 More on what the plugin guards against, and how to report a vulnerability privately: [`SECURITY.md`](SECURITY.md).
 

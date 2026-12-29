@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from .locking import locked
 from .seal import decode, encode, seal
 from .activity import NEWER_FIELDS, activities_registration
+from .people import audience, chats_registration, is_shared, people_registration
 from .presence import quieted
 
 LOG = logging.getLogger("moonstone.notifications")
@@ -34,8 +35,9 @@ MAX_FOLLOWED = 256
 # The queue's 64 places are for alerts and phase changes: a step-only update joins only while
 # fewer than this many wait.
 STEP_ROOM = 16
-# Room for both full lists of 512-character session keys, even when JSON escapes non-ASCII keys.
-MAX_REGISTRATION = 4 * 1024 * 1024
+# Room for every full list of 512-character session keys: the followed and muted ones even when JSON
+# escapes non-ASCII keys, and the 5000 a person can be in (`people.MAX_CHATS`).
+MAX_REGISTRATION = 8 * 1024 * 1024
 
 
 def muted_registration(value):
@@ -116,6 +118,9 @@ def registration(value):
     activities = activities_registration(value.get("activities"))
     muted = muted_registration(value.get("muted"))
     followed = followed_registration(value.get("followed"))
+    people, chats = people_registration(value.get("people")), chats_registration(value.get("chats"))
+    if "shared" in value and type(value["shared"]) is not bool:
+        raise ValueError("Expected shared flag")
     if "otherChannels" in value and type(value["otherChannels"]) is not bool:
         raise ValueError("Expected other channels preference")
     if "inbox" in value and type(value["inbox"]) is not bool:
@@ -128,6 +133,8 @@ def registration(value):
             **({"activities": activities} if activities else {}), **({"muted": muted} if muted else {}),
             **({"otherChannels": value["otherChannels"]} if "otherChannels" in value else {}),
             **({"followed": followed} if followed else {}),
+            **({"people": people} if people else {}), **({"chats": chats} if chats else {}),
+            **({"shared": True} if value.get("shared") else {}),
             **({"inbox": value["inbox"]} if "inbox" in value else {}),
             **({"rooms": value["rooms"]} if "rooms" in value else {}),
             **({"helperCompletions": value["helperCompletions"]} if "helperCompletions" in value else {})}
@@ -141,7 +148,8 @@ def same(a, b):
 
 class Devices:
     def __init__(self, home, sequence_home=None):
-        self.file = Path(home) / "moonstone.json"
+        self.home = Path(home)
+        self.file = self.home / "moonstone.json"
         # One recipient is registered in several profiles. Their sequences must never collide.
         self.sequence = Path(sequence_home or home) / "moonstone.sequence"
         self.health = Path(home) / "moonstone.deliveries"
@@ -354,7 +362,9 @@ class Delivery:
                         )
                         if current is not None:
                             try:
-                                outgoing = for_device(single, current)
+                                # An automation's result is its chat's people's, or its maker's (`people.py`).
+                                reaches = audience(single, self.devices.all(), self.devices.home)
+                                outgoing = for_device(single, current) if reaches(current) else None
                                 if outgoing is not None:
                                     self.send(current, outgoing)
                             except Exception:
@@ -369,10 +379,15 @@ class Delivery:
                 # A Live Activity row showing an ask's chat never stands in for its alert: the row's
                 # Needs you is no notification, and the relay taking it doesn't mean the card shows.
                 devices = self.devices.all()
-                quiet = quieted(alert.pop("inUse", None), devices)
+                quiet = quieted(alert.pop("inUse", None), devices, is_shared(devices))
+                # Read here, off the turn: it opens the session store. A device whose person isn't in
+                # the chat gets nothing for it, not even a refresh, since its app doesn't list it.
+                reaches = audience(alert, devices, self.devices.home)
                 if quiet:
                     LOG.info("Moonstone reply push quiet on %d of %d devices: the person is on another", len(quiet), len(devices))
                 for device in devices:
+                    if not reaches(device):
+                        continue
                     try:
                         outgoing = refresh(alert) if device["id"] in quiet else for_device(alert, device)
                         if outgoing is not None:

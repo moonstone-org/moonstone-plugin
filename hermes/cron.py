@@ -10,6 +10,8 @@ import threading
 import time
 import uuid
 
+from .people import made_by_moonstone
+
 LOG = logging.getLogger('moonstone.notifications')
 
 
@@ -106,14 +108,11 @@ class _Sessions:
             owner = bindings.lineage_owner(session)
             if not bindings.binding_marks(owner).policy:
                 return False
-            receipt = bindings.receipt(owner)
-            policy = receipt['policy'] if isinstance(receipt, dict) else getattr(receipt, 'policy', None)
-            client = json.loads((policy or {}).get('request_json') or '{}').get('client')
+            return made_by_moonstone(bindings.receipt(owner))
         except Exception:
             # A receipt Hermes can't read (`storage_unavailable` for an undecodable one) names no
             # client; it mustn't refuse a create or stop the repair of every other job.
             return False
-        return isinstance(client, dict) and client.get('name') == 'moonstone'
 
     def listed(self, session):
         row = self.store.sessions.list_row(session)

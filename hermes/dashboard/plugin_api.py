@@ -75,6 +75,22 @@ async def remove(device_id: str):
     return {"removed": found is not None}
 
 
+@router.post("/people")
+async def starters(request: Request):
+    """Who started each of these chats (`people.starters`), which Hermes's own list leaves out."""
+    service = await asyncio.to_thread(observer)
+    value = await body(request, "question", limit=256 * 1024)
+    try:
+        return {"chats": await asyncio.to_thread(service.starters, value.get("sessions"))}
+    except NotImplementedError:
+        raise HTTPException(404, "This Hermes doesn't say who started a chat") from None
+    except ValueError:
+        raise HTTPException(400, "Invalid question") from None
+    except Exception:
+        LOG.warning("Moonstone could not read who started the chats")
+        raise HTTPException(503, "Session store unavailable") from None
+
+
 @router.post("/devices/{device_id}/test")
 async def test(device_id: str, request: Request):
     value = await body(request)

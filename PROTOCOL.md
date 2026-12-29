@@ -173,6 +173,21 @@ A device names its person with three fields, all or none, whenever its app knows
 - Only its `devices` count as its person's in [In use elsewhere](#in-use-elsewhere).
 - Everything else alerts as before: replies outside a chat, test alerts, Live Activities.
 
+### People on Hermes
+
+From Hermes plugin version 0.25.0 on Hermes v0.23 or later (`people: 1` in status). Everyone signed in to a Hermes is its one owner, and a chat's key there is the id Hermes gave it, which names nobody. The app's own key is the request id the chat was created with, and Hermes keeps that in the chat's creation receipt, so the plugin reads the person from the receipt by the same key forms (a main chat started over after a deletion adds `#<deleted id>`). The rule above holds with these differences:
+
+- A chat goes by any session it has run in: `chats` holds it by the one the app lists, and an alert can name a later one, after a reset or a compaction.
+- A copy carries no person, only the chat it came from, so it goes to that chat's person, and to those who have the copy itself in `chats`.
+- An agent tagged in a chat has a session of its own, in its own profile. Asked for as `agent:<agent>:moonstone-guest:<profile>:<chat>`, it goes to that chat's person, and to those who have the session itself in `chats`.
+- `00000000` in a key is no person: the app's own mark for someone's second main chat.
+- A failed task and an Inbox result go to the devices that named the job, and to the people of the chats it posts to: each `moonstone:<chat>` in the job's `deliver`, or for a failed task in its `failure_deliver` when it has one. One with no chat goes to whoever named it, else everyone.
+- A session that is no chat of the app's (a terminal's approval) is everyone's. A reply is only sent for a chat the app is part of, wherever it began, so once the gateway is shared one there goes to the people who wrote in it.
+- A device sends each profile that profile's `chats`, and no `devices`: in use elsewhere goes by the registrations' `people` and the name a Mac gives ([On Hermes](#on-hermes)).
+- When Hermes's store can't be read, the alert goes to everyone.
+
+The app asks who started the chats it lists with `POST /people` and `{"sessions": ["<id>", …]}`, at most 500 ids: `{"chats": {"<id>": {"moonstone": true, "person": "<id>"|null}}}`, leaving out sessions the store doesn't hold. 404 on a Hermes that keeps no receipts, 503 when the store can't be read.
+
 A device that names no person, and one whose registering connection the gateway itself names (any profile but `gateway-owner`, through Tailscale, Access or a sign-in proxy), gets every chat as before: where the gateway knows people, it decides who sees what.
 
 
@@ -215,7 +230,7 @@ An approval or a question is never turned into a refresh. While another device i
 
 From Hermes plugin version 0.23.0 on Hermes v1.0.6 or later, a reply is sent as a `refresh` instead of an alert to each device the person isn't on, the same rule as above. (0.22.0 did so only while they were at a computer, for all their devices together.) Hermes keeps presence per connection, which the plugin reads at the end of each turn (`ctx.active_clients()`): the label each client gave (`name`, `kind`), the seconds since the person's last input there (`idle_seconds`, from the client's `client.activity` reports or the input Hermes saw on it), and whether it can get their attention (`can_alert`). Moonstone names itself `moonstone` with `kind` `desktop` on the Mac and `mobile` on iPhone and iPad, and reports every 30 s while in use (`sessions: []`, `can_alert: true`): the Mac with its idle time on the system clock (`basis: system`) when someone typed or clicked since the last report, an iPhone or iPad while on screen (`basis: page`, idle 0).
 
-Hermes doesn't say which connection is which registered device, so a plugin that can tell them apart says `deviceUse: 1` in status, and an iPhone or iPad then names its connection `moonstone.<tag>`, `tag` being the first 8 hex characters of the SHA-256 of its registration's `id`. An app sends that name only once the plugin in every profile it uses says so, since an older one knows Moonstone by its bare name. A chat's creation label stays `moonstone`.
+Hermes doesn't say which connection is which registered device, so a plugin that can tell them apart says `deviceUse: 1` in status, and an iPhone or iPad then names its connection `moonstone.<tag>`, `tag` being the first 8 hex characters of the SHA-256 of its registration's `id`. An app sends that name only once the plugin in every profile it uses says so, since an older one knows Moonstone by its bare name. From 0.25.0 a Mac names its person instead, `moonstone.<person>`, once the plugin in every profile that has one answers `POST /people`. A chat's creation label stays `moonstone`.
 
 A device's reply is quieted when another client that counts was used in the last two minutes, and more than 30 seconds more recently than this device's own app. These count:
 
@@ -223,7 +238,7 @@ A device's reply is quieted when another client that counts was used in the last
 - Moonstone on a Mac, on its own report, since it alerts for every Moonstone chat itself. It sends that report only while its alerts are on, saying `can_alert: false` once when they go off: Hermes also counts a send it saw as use, and a Mac with its alerts off would show the reply nowhere.
 - Another computer, when the turn was sent from one (`ctx.turn_client()`'s `kind` is `desktop` or `webapp`: Hermes Desktop, its Webapp, or Moonstone's Mac), unless it says it can't alert (`can_alert: false`).
 
-Another app's phone never counts. A Moonstone iPhone or iPad whose name matches no device of the profile may be any of them, so its use counts as each device's own. An entry in any shape Hermes doesn't give, or a Hermes without the accessor, keeps every push audible. Hermes's one sign-in makes everyone on it the same person, and nothing is held for later, since the plugin can't tell whether the reply was read. Approvals, questions, Group Room replies, Inbox results and automations' posts alert as before.
+Another app's phone never counts. A Moonstone iPhone or iPad whose name matches no device of the profile may be any of them, so its use counts as each device's own. An entry in any shape Hermes doesn't give, or a Hermes without the accessor, keeps every push audible. A Mac that names its person counts only for that person's devices, as it posts nothing for a chat someone else started. Once people share the gateway ([People](#people)), so do iPhones and iPads, by the ids they registered, and a computer that names nobody quiets no one. Nothing is held for later, since the plugin can't tell whether the reply was read. Approvals, questions, Group Room replies, Inbox results and automations' posts alert as before.
 
 ## Live Activities, version 2
 

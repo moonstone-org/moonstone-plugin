@@ -18,10 +18,10 @@ from .cron import CronDelivery, adapter as cron_adapter
 from .device_requests import DeviceRequests
 from .inbox import InboxWatcher
 from .rooms import RoomWatcher, is_room_session
-from . import device_writes, feedback, guide, presence
+from . import device_writes, feedback, guide, people, presence
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.24.0"
+VERSION = "0.25.0"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -525,9 +525,19 @@ class Notifications:
         deliveries = self.delivery.deliveries
         return {"version": self.version, "protocol": PROTOCOL, "liveActivities": 2, "localActivities": 1, "mutes": 1,
                 "channelRequests": 1, "routineInbox": 1, "groupRooms": 1, "deviceTools": 1,
-                "helperCompletions": 1, "deviceUse": 1, "devices": [
+                "helperCompletions": 1, "deviceUse": 1,
+                # Not on Hermes 0.22, whose chats don't say who started them.
+                **({"people": 1} if people.supported() else {}), "devices": [
                     {"id": d["id"], "name": d["name"], "text": d["text"], "delivery": deliveries.get(d["id"])}
                     for d in devices]}
+
+    def starters(self, sessions):
+        if not people.supported():
+            raise NotImplementedError
+        if not isinstance(sessions, list) or len(sessions) > people.MAX_ASKED or any(
+                not isinstance(session, str) or not session or len(session) > 512 for session in sessions):
+            raise ValueError("Invalid sessions")
+        return people.starters(self.devices.home, sessions)
 
     def wire(self, app, adapter):
         from aiohttp import web  # Already part of Hermes's API server.

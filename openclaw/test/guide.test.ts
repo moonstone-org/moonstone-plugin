@@ -41,7 +41,7 @@ test("the guide says whether this OpenClaw connects services in a chat, by its v
   const text = async (openclaw?: string) => (await harness(async () => ({ nodes: [] }), openclaw).tool().execute("call-1", {})).content[0].text;
   assert.match(await text("2026.12.8"), /- OpenClaw 2026\.12\.8, with the Moonstone Plugin 9\.9\.9\.\n- It connects online services in a chat/);
   assert.match(await text("2026.12.1-beta.2"), /It connects online services in a chat/);
-  assert.match(await text("2026.11.10"), /only through Settings › Connectors: OpenClaw 2026\.12\.1 and later/);
+  assert.match(await text("2026.11.10"), /only through Settings › your gateway › Connectors: OpenClaw 2026\.12\.1 and later/);
   // A version it can't read gets the Connectors link, which works on every gateway.
   assert.match(await text(), /- OpenClaw, with the Moonstone Plugin 9\.9\.9\.\n- It connects online services only through Settings/);
 });

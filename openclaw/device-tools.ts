@@ -194,7 +194,7 @@ export function isAppNode(node: Node): boolean {
 function target(nodes: Node[], family: Family, command: string, nodeId: unknown): Node {
   const matching = nodes.filter(node => isAppNode(node) && node.deviceFamily === family && node.commands?.includes(command));
   const selected = nodeId === undefined ? matching : matching.filter(node => node.nodeId === nodeId);
-  if (selected.length === 0) throw new Error(`Open Moonstone on the ${family}${typeof nodeId === "string" ? ` (${nodeId})` : ""} and turn on sharing in Settings › Connectors › This ${family}, then try again. Send them [This ${family}](moonstone://settings/share-with-agents) to open it in Moonstone on the ${family}.`);
+  if (selected.length === 0) throw new Error(`Open Moonstone on the ${family}${typeof nodeId === "string" ? ` (${nodeId})` : ""} and turn on sharing in Settings › your gateway › Share with Agents, then try again. Send them [This ${family}](moonstone://settings/share-with-agents) to open it in Moonstone on the ${family}.`);
   if (selected.length > 1) throw new Error(`More than one Moonstone ${family} is connected. Ask the user which one to use, by what tells them apart here, and pass its nodeId for the rest of the chat: ${selected.map(node => `${[node.displayName ?? family, node.platform].filter(Boolean).join(", ")} (${node.nodeId})`).join(", ")}.`);
   return selected[0];
 }

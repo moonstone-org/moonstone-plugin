@@ -72,7 +72,7 @@ export function registerGuideTool(api                                           
       const lines = [`- OpenClaw${typeof openclaw === "string" ? ` ${openclaw}` : ""}, with the Moonstone Plugin ${version}.`];
       lines.push(isAtLeast(openclaw, CHAT_CONNECT_VERSION)
         ? "- It connects online services in a chat, with OpenClaw's own tools."
-        : `- It connects online services only through Settings › Connectors: OpenClaw ${CHAT_CONNECT_VERSION.join(".")} and later connect them in a chat.`);
+        : `- It connects online services only through Settings › your gateway › Connectors: OpenClaw ${CHAT_CONNECT_VERSION.join(".")} and later connect them in a chat.`);
       lines.push(isAtLeast(openclaw, BROWSER_HANDOFF_VERSION)
         ? "- It hands your browser to the person with `ask_user`'s `requiredAction`."
         : `- It can't hand over your browser: \`ask_user\` takes \`requiredAction\` from OpenClaw ${BROWSER_HANDOFF_VERSION.join(".")}.`);

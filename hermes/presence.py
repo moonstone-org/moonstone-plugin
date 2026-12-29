@@ -17,10 +17,17 @@ alerts, and two used within 30 s of each other both alert, never neither.
   alerts are on), since it posts its own alert for every Moonstone chat, or when the turn itself was
   sent from a computer (Hermes Desktop, the Webapp or Moonstone's Mac), which is the person watching
   for that reply there, as Hermes's own mobile connector decides.
+
+Moonstone on a Mac that names its person, `moonstone.<person>`, quiets only that person's devices: it
+posts nothing for a chat someone else started, and as a Mac never registers, its name can be the only
+sign of a second person. On a gateway several people share (`people.is_shared`) so do iPhones and iPads,
+by the ids they registered, and a computer that names nobody quiets no one: a second alert beats none.
 """
 
 import hashlib
 import math
+
+from .people import groups
 
 # The app's `AlertQuiet.recent` and `AlertQuiet.beat`.
 RECENT = 120.0
@@ -82,12 +89,13 @@ def _sender_kind(turn_client):
 
 
 def uses(clients, turn_client=None):
-    """When each client that matters to a reply's alert was last used, in seconds: `computer`, the
-    computer that counts (see above), `phones` by tag, and `alerting`, those of `phones` that can
-    alert. None when Hermes answered in a shape not its own, so a push is never lost to it."""
+    """When each client that matters to a reply's alert was last used, in seconds: `computers`, those
+    that count (see above) by the person each names, "" for nobody, `phones` by tag, and `alerting`,
+    those of `phones` that can alert. None when Hermes answered in a shape not its own, so a push is
+    never lost to it."""
     if not isinstance(clients, (list, tuple)):
         return None
-    computer, phones, alerting = math.inf, {}, {}
+    computers, phones, alerting = {}, {}, {}
     try:
         from_computer = _sender_kind(turn_client) in COMPUTER_KINDS
         for entry in clients:
@@ -105,7 +113,8 @@ def uses(clients, turn_client=None):
             reaches = can_alert is True if ours else can_alert is not False
             if kind in COMPUTER_KINDS and (ours or from_computer):
                 if reaches:
-                    computer = min(computer, idle)
+                    person = name.partition(".")[2] if ours else ""
+                    computers[person] = min(computers.get(person, math.inf), idle)
             elif ours and kind == "mobile":
                 device = name.partition(".")[2]
                 phones[device] = min(phones.get(device, math.inf), idle)
@@ -113,21 +122,28 @@ def uses(clients, turn_client=None):
                     alerting[device] = min(alerting.get(device, math.inf), idle)
     except _Malformed:
         return None
-    return {"computer": computer, "phones": phones, "alerting": alerting}
+    return {"computers": computers, "phones": phones, "alerting": alerting}
 
 
-def quieted(use, devices):
+def quieted(use, devices, shared=False):
     """The ids of the registered `devices` a reply should reach silently, given `uses`: another
-    device or a computer was used in the last `RECENT` seconds, more recently by over `BEAT`."""
+    device or a computer was used in the last `RECENT` seconds, more recently by over `BEAT`. For a
+    device that names its person, never a Mac naming someone else, and once `shared` only their own."""
     if use is None:
         return set()
     tags = {device["id"]: tag(device["id"]) for device in devices}
     unnamed = min((idle for device, idle in use["phones"].items() if device not in tags.values()), default=math.inf)
     quiet = set()
+    persons = groups(devices)
+    named = {device["id"]: set(device.get("people") or ()) for device in devices}
     for device_id, mine in tags.items():
+        person = next((ids for ids in persons if ids & named[device_id]), None)
+        others = [tags[id] for id in tags if id != device_id and (not shared or person is None or person & named[id])]
+        computers = [idle for id, idle in use["computers"].items()
+                     if person is None or (id in person if id else not shared)]
         here = min(use["phones"].get(mine, math.inf), unnamed)
         # Only a device registered here gets this reply's alert in the others' place.
-        elsewhere = min([use["computer"], *(use["alerting"].get(other, math.inf) for other in tags.values() if other != mine)])
+        elsewhere = min([*computers, *(use["alerting"].get(other, math.inf) for other in others)], default=math.inf)
         if elsewhere < RECENT and here > elsewhere + BEAT:
             quiet.add(device_id)
     return quiet

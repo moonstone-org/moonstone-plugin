@@ -140,6 +140,8 @@ class ReplyAlertTests(unittest.TestCase):
         sent = {}
 
         class Devices:
+            home = "/nowhere"
+
             def all(self):
                 return [IPHONE, IPAD]
 

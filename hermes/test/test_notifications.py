@@ -610,6 +610,22 @@ class DashboardRegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["channelRequests"], 1)
                     self.assertEqual(result["version"], plugin.VERSION)
                     self.assertEqual(result["devices"][0]["delivery"]["seq"], 42)
+                    # Who started each chat, where Hermes keeps it.
+                    people = sys.modules[plugin.__name__ + ".people"]
+                    said = {"s1": {"moonstone": True, "person": "3fa29c1e"}}
+                    for supported in (True, False):
+                        with patch.object(people, "supported", return_value=supported), \
+                                patch.object(people, "starters", return_value=said) as asked:
+                            self.assertEqual((await client.get("/status")).json().get("people"), 1 if supported else None)
+                            answer = await client.post("/people", json={"sessions": ["s1"]})
+                            self.assertEqual(answer.status_code, 200 if supported else 404)
+                            if supported:
+                                self.assertEqual(answer.json(), {"chats": said})
+                                asked.assert_called_once_with(Path(home), ["s1"])
+                                for bad in ({}, {"sessions": "s1"}, {"sessions": [""]}, {"sessions": ["s"] * (people.MAX_ASKED + 1)}):
+                                    self.assertEqual((await client.post("/people", json=bad)).status_code, 400)
+                                asked.side_effect = OSError("locked")
+                                self.assertEqual((await client.post("/people", json={"sessions": ["s1"]})).status_code, 503)
                     self.assertEqual((await client.post("/devices", content=b"x" * (MAX_REGISTRATION + 1))).status_code, 413)
                     self.assertEqual((await client.post("/devices", json=[])).status_code, 400)
                     self.assertEqual((await client.post("/devices", json={"v": 99})).status_code, 400)
