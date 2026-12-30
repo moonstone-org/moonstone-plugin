@@ -37,7 +37,7 @@ Moonstone can install and update the plugin for you from **Settings › your gat
 ### OpenClaw
 
 ```sh
-openclaw plugins install git:moonstone-org/moonstone-plugin#v0.17.1 --force --accept-capabilities
+openclaw plugins install git:moonstone-org/moonstone-plugin#v0.17.2 --force --accept-capabilities
 openclaw plugins enable moonstone
 ```
 
