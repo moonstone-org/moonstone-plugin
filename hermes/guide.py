@@ -14,7 +14,9 @@ DESCRIPTION = ("Reference for Moonstone (the iPhone, iPad and Mac app the person
                "appearance, widgets, connectors), and in-app links. Always call this before answering any question "
                "about Moonstone, its features, where to find or change an app setting (such as call voice, "
                "notifications, or connecting a service), what you can do here or on their device (reminders, events, "
-               "contacts, alarms, Health), or when the user wants a service or capability you have no tools for.")
+               "contacts, alarms, Health), before telling them something can't be shown or done here, when a note or "
+               "skill of yours is written for another chat app such as Telegram, or when the user wants a service or "
+               "capability you have no tools for.")
 SCHEMA = {"name": NAME, "description": DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
 GUIDE = Path(__file__).with_name("guide.md")
 

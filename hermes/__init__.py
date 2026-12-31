@@ -21,7 +21,7 @@ from .rooms import RoomWatcher, is_room_session
 from . import device_writes, feedback, guide, people, presence
 
 LOG = logging.getLogger("moonstone.notifications")
-VERSION = "0.25.1"
+VERSION = "0.25.2"
 PROTOCOL = 2  # Bumped whenever a device needs something new from this plugin. PROTOCOL.md.
 
 # Match the Hermes relay's allowlist. See README.md, "What could break between Hermes releases".
@@ -54,7 +54,8 @@ PLATFORM_HINT = (
     "never does for keys its own tools use. Don't ask them to paste a key here or to add one from a terminal. "
     "Always call moonstone_guide before answering any question about Moonstone, its features, or where to find or "
     "change an app setting (such as call voice, reading aloud, voice notes, notifications, models, permissions, "
-    "appearance, widgets or connectors)."
+    "appearance, widgets or connectors), and before saying Moonstone can't do something. What your notes or "
+    "skills say of another chat app's formatting or buttons, such as Telegram's, doesn't apply here."
 )
 
 

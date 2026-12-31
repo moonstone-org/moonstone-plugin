@@ -22,7 +22,7 @@ import { registerPermissions } from "./permissions.ts";
 import { registerBrowserPointer } from "./browser-pointer.ts";
 import { registerBrowserStill } from "./browser-still.ts";
 
-const VERSION = "0.17.2";
+const VERSION = "0.17.3";
 /** How long a reply quieted for a device waits before it's looked at again: the two minutes another
  * device counts as in use after its last stamp, plus a beat. */
 const RECHECK_MS = 150_000;
